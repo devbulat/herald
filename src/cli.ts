@@ -38,7 +38,7 @@ function canceled<T>(value: T | symbol): value is symbol {
   return false;
 }
 
-program.name("herald").description("The voice of your agents.").version("0.2.1");
+program.name("herald").description("The voice of your agents.").version("0.2.2");
 program.command("init").description("Configure notifications and install agent integrations")
   .option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)")
   .action(async (options: { apiUrl?: string }) => {
@@ -68,7 +68,7 @@ program.command("init").description("Configure notifications and install agent i
     if (canceled(chatId)) return;
     config = validateConfig({ provider, telegram: { token, chatId: chatId.trim() } });
   }
-  const selected = await p.multiselect<Agent>({ message: "Select agents", options: agents.map(value => ({ value, label: value === "codex" ? "Codex" : "Claude Code" })), initialValues: agents });
+  const selected = await p.multiselect<Agent>({ message: "Select agents (Space to toggle, Enter to confirm)", options: agents.map(value => ({ value, label: value === "codex" ? "Codex" : "Claude Code" })), initialValues: [], required: true });
   if (canceled(selected)) return;
   await notify(config, { type: "test" });
   saveConfig(config);

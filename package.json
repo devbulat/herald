@@ -1,14 +1,16 @@
 {
   "name": "herald-agent-notify",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Telegram notifications for Codex and Claude Code",
   "type": "module",
+  "license": "MIT",
   "bin": {
     "herald": "dist/cli.cjs"
   },
   "files": [
     "dist/cli.cjs",
     "README.md",
+    "LICENSE",
     "THIRD_PARTY_NOTICES.txt"
   ],
   "engines": {

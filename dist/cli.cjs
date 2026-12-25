@@ -6399,7 +6399,7 @@ function canceled(value) {
   }
   return false;
 }
-program2.name("herald").description("The voice of your agents.").version("0.2.1");
+program2.name("herald").description("The voice of your agents.").version("0.2.2");
 program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)").action(async (options) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   Ie("Herald");
@@ -6427,7 +6427,7 @@ program2.command("init").description("Configure notifications and install agent 
     if (canceled(chatId)) return;
     config = validateConfig({ provider, telegram: { token, chatId: chatId.trim() } });
   }
-  const selected = await fe({ message: "Select agents", options: agents.map((value) => ({ value, label: value === "codex" ? "Codex" : "Claude Code" })), initialValues: agents });
+  const selected = await fe({ message: "Select agents (Space to toggle, Enter to confirm)", options: agents.map((value) => ({ value, label: value === "codex" ? "Codex" : "Claude Code" })), initialValues: [], required: true });
   if (canceled(selected)) return;
   await notify(config, { type: "test" });
   saveConfig(config);
