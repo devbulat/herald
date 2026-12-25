@@ -41,7 +41,7 @@ Or build and install the package locally with `npm run compile && npm pack` and 
 Choose **Herald Bot** in `herald init`:
 
 1. Open [@AgentHeraldBot](https://t.me/AgentHeraldBot) in Telegram.
-2. Press Start, then tap **Copy token**. The token is not displayed in the message; use an up-to-date Telegram client.
+2. Press Start and copy the connection token.
 3. Paste it into the CLI, explicitly select one or both agents (Space to toggle, Enter to confirm), and receive a test notification. No agents are preselected.
 
 No BotFather setup or chat ID lookup is required. Connection tokens expire after 90 days; run `/start` and `herald init` again to renew. The signed token includes your Telegram chat ID and expiry. Keep it private: anyone with the token can send fixed-format Herald notifications to your chat until it expires. Issuing a new token does not revoke older tokens. You can block the bot to stop messages.

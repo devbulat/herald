@@ -42,16 +42,18 @@ async function secretMatches(actual: string | null, expected: string): Promise<b
   for (let i = 0; i < first.length; i++) mismatch |= first[i]! ^ second[i]!;
   return mismatch === 0;
 }
-async function telegram(env: Env, chatId: number, text: string, fetcher: typeof fetch, copyToken?: string): Promise<boolean> {
+async function telegram(env: Env, chatId: number, text: string, fetcher: typeof fetch, connection?: { token: string; offset: number }): Promise<boolean> {
   if (!/^\d+:[A-Za-z0-9_-]+$/.test(env.TELEGRAM_BOT_TOKEN ?? "")) return false;
-  if (copyToken !== undefined && (copyToken.length === 0 || copyToken.length > 256)) return false;
   try {
     const res = await fetcher(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId, text, link_preview_options: { is_disabled: true },
-        ...(copyToken !== undefined ? {
-          reply_markup: { inline_keyboard: [[{ text: "Copy token", copy_text: { text: copyToken } }]] },
+        ...(connection ? {
+          entities: [{ type: "code", offset: connection.offset, length: connection.token.length }],
+          ...(connection.token.length <= 256 ? {
+            reply_markup: { inline_keyboard: [[{ text: "Copy token", copy_text: { text: connection.token } }]] },
+          } : {}),
         } : {}),
       }),
       signal: AbortSignal.timeout(5000), redirect: "error",
@@ -79,9 +81,10 @@ export async function handleRequest(request: Request, env: Env, fetcher: typeof 
           chat.id <= 0 || from.id !== chat.id || from.is_bot === true || message.text !== "/start") return json(200, true);
       if (!(await env.USER_RATE_LIMIT.limit({ key: "start:" + chat.id })).success) return json(200, true);
       const token = await issueToken(chat.id, env.TOKEN_SIGNING_SECRET);
-      const text = "Welcome to Herald!\n\nTap Copy token below and paste it into herald init.\n\n" +
-        "Keep it private. It is valid for 90 days. Send /start again when it expires. Anyone with this token can send Herald alerts to your chat until expiry.";
-      const sent = await telegram(env, chat.id, text, fetcher, token);
+      const intro = "Welcome to Herald!\n\nCopy this connection token into herald init:\n\n";
+      const text = intro + token +
+        "\n\nKeep it private. It is valid for 90 days. Send /start again when it expires. Anyone with this token can send Herald alerts to your chat until expiry.";
+      const sent = await telegram(env, chat.id, text, fetcher, { token, offset: intro.length });
       return json(sent ? 200 : 502, sent);
     }
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
