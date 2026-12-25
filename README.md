@@ -2,18 +2,31 @@
 
 The voice of your agents. A small local CLI that sends a Telegram notification when Codex CLI or Claude Code finishes a turn. No server, background process, MCP, or database.
 
-## Install from source
+## Installation
 
-Requirements: Node.js 20+, npm, macOS or Linux.
+Requirements: Node.js 20+, npm, Git, macOS or Linux.
+
+Install directly from the public GitHub repository:
+
+```bash
+npm install -g github:devbulat/herald
+herald init
+```
+
+To update, repeat the install command. The default branch is used unless you specify a commit or tag with `#<ref>`.
+
+### Install from source (development)
 
 ```bash
 npm ci
-npm run build
+npm run compile
 npm link
 herald init
 ```
 
-Or build and install the package locally with `npm pack` and `npm install -g ./herald-agent-notify-0.1.0.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
+The repository includes a bundled JavaScript CLI in `dist/cli.cjs`, so direct Git installation does not need TypeScript or a build step. When changing the source, run `npm run compile` and commit the updated `dist/cli.cjs` file together with it.
+
+Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.1.0.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
 
 ## Telegram setup
 

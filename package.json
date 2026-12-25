@@ -4,27 +4,26 @@
   "description": "Telegram notifications for Codex and Claude Code",
   "type": "module",
   "bin": {
-    "herald": "dist/cli.js"
+    "herald": "dist/cli.cjs"
   },
   "files": [
-    "dist",
-    "README.md"
+    "dist/cli.cjs",
+    "README.md",
+    "THIRD_PARTY_NOTICES.txt"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc",
-    "test": "npm run build && node --test test/*.test.mjs",
-    "prepack": "npm run build"
-  },
-  "dependencies": {
-    "@clack/prompts": "^0.11.0",
-    "@iarna/toml": "^2.2.5",
-    "commander": "^13.1.0"
+    "test": "npm run compile && node --test test/*.test.mjs",
+    "compile": "tsc && esbuild src/cli.ts --bundle --platform=node --format=cjs --target=node20 --outfile=dist/cli.cjs"
   },
   "devDependencies": {
+    "@clack/prompts": "^0.11.0",
+    "@iarna/toml": "^2.2.5",
     "@types/node": "^20.19.0",
+    "commander": "^13.1.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.3"
   }
 }
