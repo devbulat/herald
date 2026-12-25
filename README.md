@@ -1,6 +1,12 @@
+<p align="center">
+  <img src="assets/logo.png" width="200" alt="Herald logo">
+</p>
+
 # Herald
 
 The voice of your agents. A small local CLI that sends a Telegram notification when Codex CLI or Claude Code finishes a turn. No server, background process, MCP, or database.
+
+**Completion notifications only.** Herald tells you when an agent finishes responding; it does not send the agent’s actual response, prompts, code, or conversation transcript. Each notification contains the agent name, completion status, and project directory name only.
 
 ## Installation
 
