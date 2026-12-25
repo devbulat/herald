@@ -32,7 +32,7 @@ herald init
 
 The repository includes a bundled JavaScript CLI in `dist/cli.cjs`, so direct Git installation does not need TypeScript or a build step. When changing the source, run `npm run compile` and commit the updated `dist/cli.cjs` file together with it.
 
-Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.0.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
+Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.1.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
 
 ## Telegram setup
 
@@ -46,7 +46,7 @@ Choose **Herald Bot** in `herald init`:
 
 No BotFather setup or chat ID lookup is required. Connection tokens expire after 90 days; run `/start` and `herald init` again to renew. The signed token includes your Telegram chat ID and expiry. Keep it private: anyone with the token can send fixed-format Herald notifications to your chat until it expires. Issuing a new token does not revoke older tokens. You can block the bot to stop messages.
 
-**Deployment status:** the hosted API must be deployed and configured before this mode works. For testing use `herald init --api-url https://<your-worker>.<your-account>.workers.dev` or set `HERALD_API_URL`. Once the production origin is known it will be set as the CLI default. Custom Bot remains available immediately.
+The CLI uses the official Herald API by default; no server URL or BotFather token is needed. To use a self-hosted Herald API, run `herald init --api-url https://<your-worker>.<your-account>.workers.dev` or set `HERALD_API_URL`.
 
 ### Custom Telegram Bot (direct, no Herald server)
 

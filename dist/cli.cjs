@@ -6327,7 +6327,7 @@ async function sendTelegram(config, text, request = fetch) {
 }
 
 // src/providers/herald.ts
-var DEFAULT_HERALD_API_URL = "";
+var DEFAULT_HERALD_API_URL = "https://herald-api.bulat-dev.workers.dev";
 var HERALD_BOT_URL = "https://t.me/AgentHeraldBot";
 async function sendHosted(config, event, request = fetch) {
   let result;
@@ -6399,8 +6399,8 @@ function canceled(value) {
   }
   return false;
 }
-program2.name("herald").description("The voice of your agents.").version("0.2.0");
-program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted or pre-release deployments)").action(async (options) => {
+program2.name("herald").description("The voice of your agents.").version("0.2.1");
+program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)").action(async (options) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   Ie("Herald");
   const provider = await ve({
@@ -6415,7 +6415,6 @@ program2.command("init").description("Configure notifications and install agent 
   let config;
   if (provider === "herald") {
     const apiUrl = options.apiUrl || process.env.HERALD_API_URL || DEFAULT_HERALD_API_URL;
-    if (!apiUrl) throw new Error("The shared Herald server is not deployed/configured yet. Run herald init --api-url <HTTPS origin> after deployment, or choose Custom Telegram Bot.");
     const origin = validateApiUrl(apiUrl);
     Me(`Open ${HERALD_BOT_URL}, press Start and copy your connection token. Only agent name, completion status and project directory name are sent to the Herald server.`, "Connect Telegram");
     const token = await ge({ message: "Herald connection token", validate: (v2) => isConnectionToken(v2.trim()) ? void 0 : "Enter the connection token from the bot." });

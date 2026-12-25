@@ -5,6 +5,11 @@ import { handleRequest } from "../dist/server/index.js";
 import { validateConfig } from "../dist/config.js";
 import { notify, toNotification } from "../dist/providers/notify.js";
 import { parseNotification } from "../dist/protocol.js";
+import { DEFAULT_HERALD_API_URL } from "../dist/providers/herald.js";
+
+test("official Herald API is configured by default", () => {
+  assert.equal(DEFAULT_HERALD_API_URL, "https://herald-api.bulat-dev.workers.dev");
+});
 
 const secret = "ab".repeat(32);
 const webhookSecret = "fake_webhook_secret_for_testing_only_12345";

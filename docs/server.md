@@ -60,7 +60,7 @@ The server is a stateless Cloudflare Worker. No database, queue, domain purchase
    herald test
    ```
 
-6. Once the official API is confirmed live, set `DEFAULT_HERALD_API_URL` in `src/providers/herald.ts` to that actual HTTPS origin, run `npm run compile`, and commit the bundle. This removes the need for the API URL flag for regular users.
+6. The official Herald API origin is configured in `src/providers/herald.ts`. Regular users do not need the API URL flag; use it for self-hosted or test deployments. If the official origin changes, update that constant, run `npm run compile`, and commit the bundle.
 
 ## Security and limits
 

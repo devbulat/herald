@@ -1,9 +1,8 @@
 import type { HostedConfig } from "../types.js";
 import type { Notification } from "../protocol.js";
 
-// Set this to the deployed public HTTPS Worker origin after deployment.
-// Until then, use herald init --api-url https://<worker>.<account>.workers.dev.
-export const DEFAULT_HERALD_API_URL = "";
+// Public production origin; no server credentials are included in the CLI.
+export const DEFAULT_HERALD_API_URL = "https://herald-api.bulat-dev.workers.dev";
 export const HERALD_BOT_URL = "https://t.me/AgentHeraldBot";
 
 export async function sendHosted(config: HostedConfig, event: Notification, request: typeof fetch = fetch): Promise<void> {

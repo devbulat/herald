@@ -38,9 +38,9 @@ function canceled<T>(value: T | symbol): value is symbol {
   return false;
 }
 
-program.name("herald").description("The voice of your agents.").version("0.2.0");
+program.name("herald").description("The voice of your agents.").version("0.2.1");
 program.command("init").description("Configure notifications and install agent integrations")
-  .option("--api-url <url>", "Herald HTTPS server origin (for self-hosted or pre-release deployments)")
+  .option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)")
   .action(async (options: { apiUrl?: string }) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   p.intro("Herald");
@@ -56,7 +56,6 @@ program.command("init").description("Configure notifications and install agent i
   let config: Config;
   if (provider === "herald") {
     const apiUrl = options.apiUrl || process.env.HERALD_API_URL || DEFAULT_HERALD_API_URL;
-    if (!apiUrl) throw new Error("The shared Herald server is not deployed/configured yet. Run herald init --api-url <HTTPS origin> after deployment, or choose Custom Telegram Bot.");
     const origin = validateApiUrl(apiUrl);
     p.note(`Open ${HERALD_BOT_URL}, press Start and copy your connection token. Only agent name, completion status and project directory name are sent to the Herald server.`, "Connect Telegram");
     const token = await p.password({ message: "Herald connection token", validate: v => isConnectionToken(v.trim()) ? undefined : "Enter the connection token from the bot." });
