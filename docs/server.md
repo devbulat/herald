@@ -53,7 +53,7 @@ The server is a stateless Cloudflare Worker. No database, queue, domain purchase
 
    This replaces any existing webhook for that bot. Do not use the shared bot with another polling service.
 
-5. Open @AgentHeraldBot and send `/start`. It should send an `hr1.…` connection token. Install the CLI and test:
+5. Open @AgentHeraldBot and send `/start`. It should send a message with a **Copy token** button containing the `hr1.…` connection token, without displaying the token in the message text. Install the CLI and test:
 
    ```bash
    herald init --api-url https://<actual-worker>.<account>.workers.dev

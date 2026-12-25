@@ -56,11 +56,12 @@ test("only authenticated private Telegram /start receives token", async () => {
   assert.equal((await handleRequest(post("/telegram/webhook", privateStart, headers), env, fetcher)).status, 200);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].chat_id, chatId);
-  const token = calls[0].text.match(/hr1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)[0];
+  const token = calls[0].reply_markup.inline_keyboard[0][0].copy_text.text;
   assert.equal(await verifyToken(token, secret), chatId);
-  const entity = calls[0].entities[0];
-  assert.deepEqual(entity, { type: "code", offset: calls[0].text.indexOf(token), length: token.length });
-  assert.equal(calls[0].text.slice(entity.offset, entity.offset + entity.length), token);
+  assert.ok(!calls[0].text.includes(token));
+  assert.doesNotMatch(calls[0].text, /hr1\./);
+  assert.equal(calls[0].entities, undefined);
+  assert.match(calls[0].text, /Tap Copy token below/);
   assert.deepEqual(calls[0].reply_markup, { inline_keyboard: [[{ text: "Copy token", copy_text: { text: token } }]] });
   const longestToken = await issueToken(Number.MAX_SAFE_INTEGER, secret);
   assert.ok(longestToken.length <= 256);
@@ -70,7 +71,7 @@ test("verified webhook to CLI to server to Telegram, no agent result is forwarde
   const fetcher = mockTelegram(calls);
   const headers = { "X-Telegram-Bot-Api-Secret-Token": webhookSecret };
   await handleRequest(post("/telegram/webhook", privateStart, headers), env, fetcher);
-  const token = calls[0].text.match(/hr1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)[0];
+  const token = calls[0].reply_markup.inline_keyboard[0][0].copy_text.text;
   const config = validateConfig({ provider: "herald", herald: { token, apiUrl: origin } });
   const localRequest = async (url, options) => handleRequest(new Request(url, options), env, fetcher);
   const event = toNotification({ agent: "codex", type: "turn.completed", cwd: "/private/company/herald", sessionId: "secret-id", message: "private data" });
