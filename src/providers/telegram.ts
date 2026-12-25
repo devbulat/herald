@@ -1,12 +1,12 @@
 import { basename } from "node:path";
-import type { AgentEvent, Config } from "../types.js";
+import type { AgentEvent, TelegramConfig } from "../types.js";
 
 export function formatEvent(event: AgentEvent): string {
   const name = event.agent === "codex" ? "Codex" : "Claude Code";
   return `✅ ${name} — Turn completed\nProject: ${basename(event.cwd) || "Unknown"}`;
 }
 
-export async function sendTelegram(config: Config, text: string, request: typeof fetch = fetch): Promise<void> {
+export async function sendTelegram(config: Pick<TelegramConfig, "telegram">, text: string, request: typeof fetch = fetch): Promise<void> {
   const { token, chatId } = config.telegram;
   try {
     const response = await request(`https://api.telegram.org/bot${token}/sendMessage`, {

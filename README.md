@@ -4,7 +4,7 @@
 
 # Herald
 
-The voice of your agents. A small local CLI that sends a Telegram notification when Codex CLI or Claude Code finishes a turn. No server, background process, MCP, or database.
+The voice of your agents. A small local CLI that sends a Telegram notification when Codex CLI or Claude Code finishes a turn. No background process, MCP, or database. Use the shared Herald Bot or your own Telegram bot.
 
 **Completion notifications only.** Herald tells you when an agent finishes responding; it does not send the agent’s actual response, prompts, code, or conversation transcript. Each notification contains the agent name, completion status, and project directory name only.
 
@@ -32,9 +32,25 @@ herald init
 
 The repository includes a bundled JavaScript CLI in `dist/cli.cjs`, so direct Git installation does not need TypeScript or a build step. When changing the source, run `npm run compile` and commit the updated `dist/cli.cjs` file together with it.
 
-Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.1.0.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
+Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.0.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
 
 ## Telegram setup
+
+### Herald Bot (recommended)
+
+Choose **Herald Bot** in `herald init`:
+
+1. Open [@AgentHeraldBot](https://t.me/AgentHeraldBot) in Telegram.
+2. Press Start and copy the connection token.
+3. Paste it into the CLI, select your agents, and receive a test notification.
+
+No BotFather setup or chat ID lookup is required. Connection tokens expire after 90 days; run `/start` and `herald init` again to renew. The signed token includes your Telegram chat ID and expiry. Keep it private: anyone with the token can send fixed-format Herald notifications to your chat until it expires. Issuing a new token does not revoke older tokens. You can block the bot to stop messages.
+
+**Deployment status:** the hosted API must be deployed and configured before this mode works. For testing use `herald init --api-url https://<your-worker>.<your-account>.workers.dev` or set `HERALD_API_URL`. Once the production origin is known it will be set as the CLI default. Custom Bot remains available immediately.
+
+### Custom Telegram Bot (direct, no Herald server)
+
+Choose **Custom Telegram Bot** in `herald init`.
 
 1. Create a dedicated bot using [@BotFather](https://t.me/BotFather) and copy its token.
 2. Open the new bot in Telegram and send it `/start`.
@@ -65,7 +81,13 @@ Or build and install the package locally with `npm run compile && npm pack` and 
 - Both integrations use absolute paths to Node and Herald. If you move or reinstall either at a different path, uninstall before moving or remove the old Herald entry manually and run install again.
 - Uninstall only removes recognized, unmodified entries owned by Herald. If you modify a managed entry, remove it manually; Herald does not overwrite it. Do not edit agent settings concurrently with install/uninstall.
 - Hooks run for a completed response, not proof that all requested work succeeded. Claude Stop can also run if another stop hook subsequently asks Claude to continue.
-- Only the agent name and project directory basename are sent. No prompts, model responses, code, full paths or transcripts. The bot token and numeric chat ID are stored locally at `$XDG_CONFIG_HOME/herald/config.json` (default: `~/.config/herald/config.json`), with file mode 0600. Telegram needs network access; notification failures do not block normal agent execution.
+- Only the agent name, completion status and project directory basename are sent. No prompts, model responses, code, full paths or transcripts. Hosted mode sends these fields and the signed connection token to the Herald API, which verifies the token and relays the notification to Telegram. Custom mode sends directly to Telegram and never contacts Herald API. Provider credentials are stored locally at `$XDG_CONFIG_HOME/herald/config.json` (default: `~/.config/herald/config.json`), with file mode 0600. Telegram needs network access; notification failures do not block normal agent execution.
+
+## Hosted server (Cloudflare Worker)
+
+The shared bot is backed by a stateless Cloudflare Worker with two POST routes: `/telegram/webhook` issues a signed token for a private `/start` chat; `/notifications` verifies the token and sends a fixed-format message. It uses no database. Cloudflare rate-limit bindings restrict requests approximately per location; Telegram applies its own rate limits.
+
+For deployment, see [server setup](docs/server.md) and [privacy information](PRIVACY.md).
 
 ## Development
 
@@ -78,6 +100,6 @@ Tests use temporary config files and a mocked Telegram request; no bot token or 
 
 ## Scope
 
-One notification type: turn completed. More event types and providers can be added later. No remote telemetry, no published npm release yet.
+One notification type: turn completed (plus test notifications). No separate analytics or telemetry. The shared API receives the limited fields needed to deliver alerts. No published npm release yet.
 
 Official integration docs: [Codex notifications](https://learn.chatgpt.com/docs/config-file/config-advanced), [Claude Code hooks](https://code.claude.com/docs/en/hooks), [Telegram Bot API](https://core.telegram.org/bots/api).

@@ -1,0 +1,19 @@
+name = "herald-api"
+main = "src/server/index.ts"
+compatibility_date = "2026-12-25"
+workers_dev = true
+
+# Do not retain request logs that might include sensitive data.
+[observability]
+enabled = false
+
+# Cloudflare's rate counters are approximate and per location, not a global hard cap.
+[[ratelimits]]
+name = "USER_RATE_LIMIT"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "IP_RATE_LIMIT"
+namespace_id = "1002"
+simple = { limit = 120, period = 60 }

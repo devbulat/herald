@@ -5,7 +5,9 @@ export type AgentEvent = {
   cwd: string;
   sessionId?: string;
 };
-export type Config = { telegram: { token: string; chatId: string } };
+export type TelegramConfig = { provider: "telegram"; telegram: { token: string; chatId: string } };
+export type HostedConfig = { provider: "herald"; herald: { token: string; apiUrl: string } };
+export type Config = TelegramConfig | HostedConfig;
 export type IntegrationStatus = "installed" | "missing" | "conflict";
 export type IntegrationAction = "install" | "uninstall" | "status";
 

@@ -15,7 +15,7 @@ function fixture(t) {
   return dir;
 }
 const command = ["/usr/bin/node", "/some path/herald.js", "notify", "codex"];
-const settings = { telegram: { token: "123:fake_token", chatId: "456" } };
+const settings = { provider: "telegram", telegram: { token: "123:fake_token", chatId: "456" } };
 
 test("Codex preserves TOML bytes and installs at root, idempotently", t => {
   const file = join(fixture(t), "config.toml");
