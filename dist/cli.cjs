@@ -5463,6 +5463,9 @@ var {
   Help
 } = import_index.default;
 
+// node_modules/@clack/prompts/dist/index.mjs
+var import_node_util = require("node:util");
+
 // node_modules/@clack/core/dist/index.mjs
 var import_sisteransi = __toESM(require_src(), 1);
 var import_node_process = require("node:process");
@@ -5830,6 +5833,32 @@ var MD = class extends x {
     return this.value.replaceAll(/./g, this._mask);
   }
 };
+var OD = Object.defineProperty;
+var PD = (e2, u2, t) => u2 in e2 ? OD(e2, u2, { enumerable: true, configurable: true, writable: true, value: t }) : e2[u2] = t;
+var J = (e2, u2, t) => (PD(e2, typeof u2 != "symbol" ? u2 + "" : u2, t), t);
+var LD = class extends x {
+  constructor(u2) {
+    super(u2, false), J(this, "options"), J(this, "cursor", 0), this.options = u2.options, this.cursor = this.options.findIndex(({ value: t }) => t === u2.initialValue), this.cursor === -1 && (this.cursor = 0), this.changeValue(), this.on("cursor", (t) => {
+      switch (t) {
+        case "left":
+        case "up":
+          this.cursor = this.cursor === 0 ? this.options.length - 1 : this.cursor - 1;
+          break;
+        case "down":
+        case "right":
+          this.cursor = this.cursor === this.options.length - 1 ? 0 : this.cursor + 1;
+          break;
+      }
+      this.changeValue();
+    });
+  }
+  get _value() {
+    return this.options[this.cursor];
+  }
+  changeValue() {
+    this.value = this._value.value;
+  }
+};
 var RD = class extends x {
   get valueWithCursor() {
     if (this.state === "submit") return this.value;
@@ -5942,6 +5971,38 @@ ${import_picocolors2.default.cyan(d2)}
 `;
   }
 } }).prompt();
+var ve = (t) => {
+  const n = (r2, i) => {
+    const s = r2.label ?? String(r2.value);
+    switch (i) {
+      case "selected":
+        return `${import_picocolors2.default.dim(s)}`;
+      case "active":
+        return `${import_picocolors2.default.green(k2)} ${s} ${r2.hint ? import_picocolors2.default.dim(`(${r2.hint})`) : ""}`;
+      case "cancelled":
+        return `${import_picocolors2.default.strikethrough(import_picocolors2.default.dim(s))}`;
+      default:
+        return `${import_picocolors2.default.dim(P2)} ${import_picocolors2.default.dim(s)}`;
+    }
+  };
+  return new LD({ options: t.options, initialValue: t.initialValue, render() {
+    const r2 = `${import_picocolors2.default.gray(o)}
+${b2(this.state)}  ${t.message}
+`;
+    switch (this.state) {
+      case "submit":
+        return `${r2}${import_picocolors2.default.gray(o)}  ${n(this.options[this.cursor], "selected")}`;
+      case "cancel":
+        return `${r2}${import_picocolors2.default.gray(o)}  ${n(this.options[this.cursor], "cancelled")}
+${import_picocolors2.default.gray(o)}`;
+      default:
+        return `${r2}${import_picocolors2.default.cyan(o)}  ${G2({ cursor: this.cursor, options: this.options, maxItems: t.maxItems, style: (i, s) => n(i, s ? "active" : "inactive") }).join(`
+${import_picocolors2.default.cyan(o)}  `)}
+${import_picocolors2.default.cyan(d2)}
+`;
+    }
+  } }).prompt();
+};
 var fe = (t) => {
   const n = (r2, i) => {
     const s = r2.label ?? String(r2.value);
@@ -5982,6 +6043,21 @@ ${import_picocolors2.default.cyan(d2)}
     }
   } }).prompt();
 };
+var Me = (t = "", n = "") => {
+  const r2 = `
+${t}
+`.split(`
+`), i = (0, import_node_util.stripVTControlCharacters)(n).length, s = Math.max(r2.reduce((a, l2) => {
+    const $2 = (0, import_node_util.stripVTControlCharacters)(l2);
+    return $2.length > a ? $2.length : a;
+  }, 0), i) + 2, c = r2.map((a) => `${import_picocolors2.default.gray(o)}  ${import_picocolors2.default.dim(a)}${" ".repeat(s - (0, import_node_util.stripVTControlCharacters)(a).length)}${import_picocolors2.default.gray(o)}`).join(`
+`);
+  process.stdout.write(`${import_picocolors2.default.gray(o)}
+${import_picocolors2.default.green(C)}  ${import_picocolors2.default.reset(n)} ${import_picocolors2.default.gray(_2.repeat(Math.max(s - i - 1, 1)) + me)}
+${c}
+${import_picocolors2.default.gray(de + _2.repeat(s + 2) + pe)}
+`);
+};
 var xe = (t = "") => {
   process.stdout.write(`${import_picocolors2.default.gray(d2)}  ${import_picocolors2.default.red(t)}
 
@@ -6020,7 +6096,7 @@ var M2 = { message: (t = "", { symbol: n = import_picocolors2.default.gray(o) } 
 }, error: (t) => {
   M2.message(t, { symbol: import_picocolors2.default.red(K2) });
 } };
-var J = `${import_picocolors2.default.gray(o)}  `;
+var J2 = `${import_picocolors2.default.gray(o)}  `;
 
 // src/cli.ts
 var import_node_fs2 = require("node:fs");
@@ -6077,7 +6153,17 @@ function configPath() {
   return (0, import_node_path2.join)(process.env.XDG_CONFIG_HOME || (0, import_node_path2.join)((0, import_node_os.homedir)(), ".config"), "herald", "config.json");
 }
 function validateConfig(value) {
-  const telegram = object(object(value).telegram);
+  const input = object(value);
+  if (input.provider === "herald") {
+    const herald = object(input.herald);
+    if (typeof herald.token !== "string" || !isConnectionToken(herald.token)) {
+      throw new Error("Invalid Herald connection token.");
+    }
+    if (typeof herald.apiUrl !== "string") throw new Error("Missing Herald API URL.");
+    return { provider: "herald", herald: { token: herald.token, apiUrl: validateApiUrl(herald.apiUrl) } };
+  }
+  if (input.provider !== void 0 && input.provider !== "telegram") throw new Error("Unknown notification provider.");
+  const telegram = object(input.telegram);
   const { token, chatId } = telegram;
   if (typeof token !== "string" || !/^\d+:[A-Za-z0-9_-]+$/.test(token)) {
     throw new Error("Invalid Telegram bot token.");
@@ -6085,7 +6171,17 @@ function validateConfig(value) {
   if (typeof chatId !== "string" || !/^-?\d+$/.test(chatId)) {
     throw new Error("Invalid Telegram chat ID. Use a numeric chat ID.");
   }
-  return { telegram: { token, chatId } };
+  return { provider: "telegram", telegram: { token, chatId } };
+}
+function isConnectionToken(token) {
+  return /^hr1\.[A-Za-z0-9_-]{1,256}\.[A-Za-z0-9_-]{43}$/.test(token);
+}
+function validateApiUrl(value) {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    throw new Error("Herald API URL must be an HTTPS origin without a path.");
+  }
+  return url.origin;
 }
 function loadConfig(file = configPath()) {
   const text = readOptional(file);
@@ -6198,13 +6294,21 @@ function configureClaude(action, command, file = claudePath()) {
   return installed ? "installed" : "missing";
 }
 
-// src/providers/telegram.ts
+// src/providers/notify.ts
 var import_node_path5 = require("node:path");
-function formatEvent(event) {
+
+// src/protocol.ts
+function sanitizeProject(value) {
+  return Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").replace(/[/\\]/g, "").trim()).slice(0, 100).join("") || "Unknown";
+}
+function formatNotification(event) {
+  if (event.type === "test") return "Herald \u2014 test notification";
   const name = event.agent === "codex" ? "Codex" : "Claude Code";
   return `\u2705 ${name} \u2014 Turn completed
-Project: ${(0, import_node_path5.basename)(event.cwd) || "Unknown"}`;
+Project: ${event.project}`;
 }
+
+// src/providers/telegram.ts
 async function sendTelegram(config, text, request = fetch) {
   const { token, chatId } = config.telegram;
   try {
@@ -6219,6 +6323,41 @@ async function sendTelegram(config, text, request = fetch) {
     if (result.ok !== true) throw new Error("Telegram declined the request.");
   } catch {
     throw new Error("Telegram notification failed. Check your bot token, chat ID and connection.");
+  }
+}
+
+// src/providers/herald.ts
+var DEFAULT_HERALD_API_URL = "";
+var HERALD_BOT_URL = "https://t.me/AgentHeraldBot";
+async function sendHosted(config, event, request = fetch) {
+  let result;
+  try {
+    result = await request(config.herald.apiUrl + "/notifications", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.herald.token },
+      body: JSON.stringify(event),
+      signal: AbortSignal.timeout(8e3),
+      redirect: "error"
+    });
+  } catch {
+    throw new Error("Could not reach Herald. Check your connection and API URL.");
+  }
+  if (result.status === 401) throw new Error("Herald token expired or invalid. Send /start to @AgentHeraldBot and run herald init.");
+  if (result.status === 429) throw new Error("Herald rate limit reached. Try again later.");
+  if (!result.ok) throw new Error("Herald could not deliver the notification.");
+  const body = await result.json().catch(() => null);
+  if (body?.ok !== true) throw new Error("Herald could not confirm notification delivery.");
+}
+
+// src/providers/notify.ts
+function toNotification(event) {
+  return { type: "turn.completed", agent: event.agent, project: sanitizeProject((0, import_node_path5.basename)(event.cwd)) };
+}
+async function notify(config, event, request = fetch) {
+  if (config.provider === "herald") {
+    await sendHosted(config, event, request);
+  } else {
+    await sendTelegram(config, formatNotification(event), request);
   }
 }
 
@@ -6260,18 +6399,38 @@ function canceled(value) {
   }
   return false;
 }
-program2.name("herald").description("The voice of your agents.").version("0.1.0");
-program2.command("init").description("Configure Telegram and install agent integrations").action(async () => {
+program2.name("herald").description("The voice of your agents.").version("0.2.0");
+program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted or pre-release deployments)").action(async (options) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   Ie("Herald");
-  const token = await ge({ message: "Telegram bot token", validate: (v2) => /^\d+:[A-Za-z0-9_-]+$/.test(v2) ? void 0 : "Enter a valid BotFather token." });
-  if (canceled(token)) return;
-  const chatId = await he({ message: "Telegram chat ID", validate: (v2) => /^-?\d+$/.test(v2.trim()) ? void 0 : "Enter a numeric chat ID." });
-  if (canceled(chatId)) return;
+  const provider = await ve({
+    message: "Notification provider",
+    options: [
+      { value: "herald", label: "Herald Bot (recommended)", hint: "@AgentHeraldBot" },
+      { value: "telegram", label: "Custom Telegram Bot", hint: "Direct Telegram API, no Herald server" }
+    ],
+    initialValue: "herald"
+  });
+  if (canceled(provider)) return;
+  let config;
+  if (provider === "herald") {
+    const apiUrl = options.apiUrl || process.env.HERALD_API_URL || DEFAULT_HERALD_API_URL;
+    if (!apiUrl) throw new Error("The shared Herald server is not deployed/configured yet. Run herald init --api-url <HTTPS origin> after deployment, or choose Custom Telegram Bot.");
+    const origin = validateApiUrl(apiUrl);
+    Me(`Open ${HERALD_BOT_URL}, press Start and copy your connection token. Only agent name, completion status and project directory name are sent to the Herald server.`, "Connect Telegram");
+    const token = await ge({ message: "Herald connection token", validate: (v2) => isConnectionToken(v2.trim()) ? void 0 : "Enter the connection token from the bot." });
+    if (canceled(token)) return;
+    config = validateConfig({ provider, herald: { token: token.trim(), apiUrl: origin } });
+  } else {
+    const token = await ge({ message: "Telegram bot token", validate: (v2) => /^\d+:[A-Za-z0-9_-]+$/.test(v2) ? void 0 : "Enter a valid BotFather token." });
+    if (canceled(token)) return;
+    const chatId = await he({ message: "Telegram chat ID", validate: (v2) => /^-?\d+$/.test(v2.trim()) ? void 0 : "Enter a numeric chat ID." });
+    if (canceled(chatId)) return;
+    config = validateConfig({ provider, telegram: { token, chatId: chatId.trim() } });
+  }
   const selected = await fe({ message: "Select agents", options: agents.map((value) => ({ value, label: value === "codex" ? "Codex" : "Claude Code" })), initialValues: agents });
   if (canceled(selected)) return;
-  const config = validateConfig({ telegram: { token, chatId: chatId.trim() } });
-  await sendTelegram(config, "Herald \u2014 test notification");
+  await notify(config, { type: "test" });
   saveConfig(config);
   M2.success("Telegram test delivered and configuration saved.");
   for (const agent of selected) runIntegrations(agent, "install");
@@ -6284,16 +6443,16 @@ program2.command("install [agent]").description("Install integrations (codex, cl
 program2.command("uninstall [agent]").description("Remove Herald integrations only").action((agent = "all") => runIntegrations(agent, "uninstall"));
 program2.command("status").description("Show configuration location and integration status").action(() => {
   try {
-    loadConfig();
-    console.log("Telegram: configured");
+    const config = loadConfig();
+    console.log(`Provider: ${config.provider === "herald" ? "Herald Bot" : "Custom Telegram Bot"} (configured)`);
   } catch {
-    console.log("Telegram: not configured or invalid");
+    console.log("Provider: not configured or invalid");
   }
   console.log("Config: " + configPath());
   runIntegrations("all", "status");
 });
 program2.command("test").description("Send a Telegram test message").action(async () => {
-  await sendTelegram(loadConfig(), "Herald \u2014 test notification");
+  await notify(loadConfig(), { type: "test" });
   console.log("Test notification delivered.");
 });
 program2.command("notify <agent> [payload]", { hidden: true }).action(async (agent, payload) => {
@@ -6301,7 +6460,7 @@ program2.command("notify <agent> [payload]", { hidden: true }).action(async (age
   try {
     const input = JSON.parse(agent === "codex" ? payload ?? "" : (0, import_node_fs2.readFileSync)(0, "utf8"));
     const event = (agent === "codex" ? parseCodexEvent : parseClaudeEvent)(input);
-    if (event) await sendTelegram(loadConfig(), formatEvent(event));
+    if (event) await notify(loadConfig(), toNotification(event));
   } catch {
     console.error("Herald could not deliver an agent notification. Run herald test.");
   }

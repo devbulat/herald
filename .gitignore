@@ -3,3 +3,7 @@ dist/*
 !dist/cli.cjs
 .env
 *.tgz
+
+.dev.vars
+.dev.vars.*
+.wrangler/

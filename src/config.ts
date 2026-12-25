@@ -8,7 +8,17 @@ export function configPath(): string {
 }
 
 export function validateConfig(value: unknown): Config {
-  const telegram = object(object(value).telegram);
+  const input = object(value);
+  if (input.provider === "herald") {
+    const herald = object(input.herald);
+    if (typeof herald.token !== "string" || !isConnectionToken(herald.token)) {
+      throw new Error("Invalid Herald connection token.");
+    }
+    if (typeof herald.apiUrl !== "string") throw new Error("Missing Herald API URL.");
+    return { provider: "herald", herald: { token: herald.token, apiUrl: validateApiUrl(herald.apiUrl) } };
+  }
+  if (input.provider !== undefined && input.provider !== "telegram") throw new Error("Unknown notification provider.");
+  const telegram = object(input.telegram);
   const { token, chatId } = telegram;
   if (typeof token !== "string" || !/^\d+:[A-Za-z0-9_-]+$/.test(token)) {
     throw new Error("Invalid Telegram bot token.");
@@ -16,7 +26,19 @@ export function validateConfig(value: unknown): Config {
   if (typeof chatId !== "string" || !/^-?\d+$/.test(chatId)) {
     throw new Error("Invalid Telegram chat ID. Use a numeric chat ID.");
   }
-  return { telegram: { token, chatId } };
+  return { provider: "telegram", telegram: { token, chatId } };
+}
+
+export function isConnectionToken(token: string): boolean {
+  return /^hr1\.[A-Za-z0-9_-]{1,256}\.[A-Za-z0-9_-]{43}$/.test(token);
+}
+
+export function validateApiUrl(value: string): string {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    throw new Error("Herald API URL must be an HTTPS origin without a path.");
+  }
+  return url.origin;
 }
 
 export function loadConfig(file = configPath()): Config {
