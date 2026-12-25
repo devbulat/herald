@@ -32,7 +32,7 @@ herald init
 
 The repository includes a bundled JavaScript CLI in `dist/cli.cjs`, so direct Git installation does not need TypeScript or a build step. When changing the source, run `npm run compile` and commit the updated `dist/cli.cjs` file together with it.
 
-Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.2.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
+Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.3.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
 
 ## Telegram setup
 
@@ -73,6 +73,17 @@ Choose **Custom Telegram Bot** in `herald init`.
 | `herald uninstall [codex\|claude\|all]` | Remove Herald's integrations, preserve Telegram config |
 | `herald status` | Show local configuration and integration status |
 | `herald test` | Send a test message |
+
+## Smart delivery by default
+
+Herald keeps the existing completion hooks, but skips a completion notification when it can identify the originating terminal as the active app/window, with an unlocked, awake display and just one associated terminal TTY. The focus check is local and never sends process or window information anywhere.
+
+- macOS: best-effort console session, display and frontmost terminal app checks using built-in system tools; no additional installation or Accessibility permission.
+- Linux: X11 desktops with systemd-logind, `xprop` and `xset`. Wayland, unsupported desktops, missing tools and uncertain state fall back to sending notifications.
+- Locked screens, background terminals, remote SSH sessions, multiplexers (tmux/screen) and ambiguous multi-tab terminals are not suppressed.
+- `herald test` and setup test messages always send. Existing hooks and configuration do not need to be changed.
+
+These checks are best effort; unsupported terminal apps and differences in OS session reporting can still cause a notification while you are looking at the terminal.
 
 ## Integration details
 

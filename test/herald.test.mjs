@@ -113,3 +113,23 @@ test("CLI installs both integrations in an isolated environment", t => {
   assert.equal(run("uninstall", "all").status, 0);
   assert.match(run("status").stdout, /codex: missing/);
 });
+
+test("CLI sends explicit tests and headless completion events without GUI prerequisites", t => {
+  const dir = fixture(t);
+  const capture = join(dir, "requests.jsonl");
+  const mock = join(dir, "mock.mjs");
+  writeFileSync(mock, `import { appendFileSync } from "node:fs";
+globalThis.fetch = async (url, options) => {
+  appendFileSync(${JSON.stringify(capture)}, options.body + "\\n");
+  return Response.json({ok:true});
+};`);
+  saveConfig(settings, join(dir, "herald", "config.json"));
+  const env = { ...process.env, XDG_CONFIG_HOME: dir, DISPLAY: "", WAYLAND_DISPLAY: "", CI: "true" };
+  const run = (...args) => spawnSync(process.execPath, ["--import", mock, "dist/cli.cjs", ...args], { env, encoding: "utf8" });
+  assert.equal(run("test").status, 0);
+  assert.equal(run("notify", "codex", JSON.stringify({ type: "agent-turn-complete", cwd: "/work/herald" })).status, 0);
+  const requests = readFileSync(capture, "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].text, "Herald — test notification");
+  assert.equal(requests[1].text, "✅ Codex — Turn completed\nProject: herald");
+});

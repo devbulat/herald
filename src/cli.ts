@@ -6,6 +6,7 @@ import { configPath, loadConfig, saveConfig, validateConfig, isConnectionToken, 
 import { configureCodex, parseCodexEvent } from "./adapters/codex.js";
 import { configureClaude, parseClaudeEvent } from "./adapters/claude.js";
 import { notify, toNotification } from "./providers/notify.js";
+import { shouldSuppressCompletion } from "./attention.js";
 import { DEFAULT_HERALD_API_URL, HERALD_BOT_URL } from "./providers/herald.js";
 import type { Agent, Config, IntegrationAction } from "./types.js";
 
@@ -38,7 +39,7 @@ function canceled<T>(value: T | symbol): value is symbol {
   return false;
 }
 
-program.name("herald").description("The voice of your agents.").version("0.2.2");
+program.name("herald").description("The voice of your agents.").version("0.2.3");
 program.command("init").description("Configure notifications and install agent integrations")
   .option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)")
   .action(async (options: { apiUrl?: string }) => {
@@ -96,7 +97,7 @@ program.command("notify <agent> [payload]", { hidden: true }).action(async (agen
   try {
     const input: unknown = JSON.parse(agent === "codex" ? payload ?? "" : readFileSync(0, "utf8"));
     const event = (agent === "codex" ? parseCodexEvent : parseClaudeEvent)(input);
-    if (event) await notify(loadConfig(), toNotification(event));
+    if (event && !await shouldSuppressCompletion()) await notify(loadConfig(), toNotification(event));
   } catch {
     // Notification failure must not block the agent or leak payload contents.
     console.error("Herald could not deliver an agent notification. Run herald test.");

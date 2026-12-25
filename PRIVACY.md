@@ -12,6 +12,10 @@ Herald does not send or accept your agent's response, prompt, code, full project
 
 The CLI sends alerts directly to Telegram using your own bot token and chat ID. This mode does not contact the hosted Herald API.
 
+## Local attention checks
+
+Herald checks the local display, session and foreground terminal state to avoid sending completion notifications when the user is already looking at the terminal. Window, process and display information is processed locally and never included in network requests.
+
 ## Credentials and control
 
 Local configuration is protected with file mode 0600 on supported systems. Hosted connection tokens expire after 90 days. Renewing a token does not revoke previous tokens. Block the hosted bot to stop delivery or switch to your own bot. Delete the local configuration file to remove your stored credentials, and use `herald uninstall` to remove integration hooks.

@@ -6361,6 +6361,180 @@ async function notify(config, event, request = fetch) {
   }
 }
 
+// src/attention.ts
+var import_node_child_process = require("node:child_process");
+var import_node_util2 = require("node:util");
+var import_node_path6 = require("node:path");
+var exec = (0, import_node_util2.promisify)(import_node_child_process.execFile);
+var runLocal = async (command, args) => {
+  try {
+    const { stdout } = await exec(command, args, { encoding: "utf8", timeout: 1800, maxBuffer: 1024 * 1024 });
+    return stdout.trim();
+  } catch {
+    return void 0;
+  }
+};
+var macTerminals = /* @__PURE__ */ new Set([
+  "com.apple.Terminal",
+  "com.googlecode.iterm2",
+  "com.mitchellh.ghostty",
+  "net.kovidgoyal.kitty",
+  "org.alacritty",
+  "com.github.wez.wezterm",
+  "dev.warp.Warp-Stable"
+]);
+var linuxTerminals = /* @__PURE__ */ new Set([
+  "ghostty",
+  "alacritty",
+  "kitty",
+  "wezterm-gui",
+  "wezterm",
+  "konsole",
+  "gnome-terminal-server",
+  "gnome-terminal-",
+  "xfce4-terminal",
+  "xterm",
+  "mate-terminal",
+  "lxterminal",
+  "tilix",
+  "terminator",
+  "foot",
+  "footclient",
+  "qterminal",
+  "st",
+  "urxvt"
+]);
+var macProbe = `
+ObjC.import('AppKit');
+ObjC.import('CoreGraphics');
+function run() {
+  const isTrue = value => value === true || value === 1;
+  const isFalse = value => value === false || value === 0;
+  const session = ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary());
+  if (!session || !isTrue(session.kCGSSessionOnConsoleKey) || !isTrue(session.kCGSessionLoginDoneKey)) {
+    return JSON.stringify({ available: false });
+  }
+  const app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+  const display = Number($.CGMainDisplayID());
+  const sleepState = display > 0 ? $.CGDisplayIsAsleep(display) : undefined;
+  return JSON.stringify({
+    available: true,
+    uid: session.kCGSSessionUserIDKey,
+    onConsole: true,
+    loginDone: true,
+    locked: session.CGSSessionScreenIsLocked !== undefined && !isFalse(session.CGSSessionScreenIsLocked),
+    displayAsleep: !isFalse(sleepState),
+    pid: Number(app.processIdentifier),
+    bundle: ObjC.unwrap(app.bundleIdentifier)
+  });
+}
+`;
+function positivePid(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 1;
+}
+function parseProcesses(output) {
+  const result = /* @__PURE__ */ new Map();
+  for (const line of output.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const [, pid, parent, terminal, command] = match;
+    result.set(Number(pid), {
+      pid: Number(pid),
+      parent: Number(parent),
+      tty: terminal && /^(?:tty|pts\/|pty|s\d+$)/.test(terminal) ? terminal : void 0,
+      command
+    });
+  }
+  return result;
+}
+function ancestors(pid, processes) {
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  while (pid > 1 && !seen.has(pid)) {
+    seen.add(pid);
+    const info = processes.get(pid);
+    if (!info) break;
+    result.push(info);
+    pid = info.parent;
+  }
+  return result;
+}
+function isOnlyLocalTerminal(pid, terminalPid, processes) {
+  const lineage = ancestors(pid, processes);
+  const terminal = lineage.find((item) => item.pid === terminalPid);
+  if (!terminal) return false;
+  const tty = lineage.find((item) => item.tty)?.tty;
+  if (!tty) return false;
+  const children = /* @__PURE__ */ new Map();
+  for (const item of processes.values()) {
+    const siblings = children.get(item.parent) ?? [];
+    siblings.push(item);
+    children.set(item.parent, siblings);
+  }
+  const stack = [terminal];
+  const seen = /* @__PURE__ */ new Set();
+  const terminals = /* @__PURE__ */ new Set();
+  while (stack.length) {
+    const item = stack.pop();
+    if (seen.has(item.pid)) continue;
+    seen.add(item.pid);
+    if (item.tty) terminals.add(item.tty);
+    if (terminals.size > 1) return false;
+    stack.push(...children.get(item.pid) ?? []);
+  }
+  return terminals.size === 1 && terminals.has(tty);
+}
+async function macFocus(run, context) {
+  const raw = await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", macProbe]);
+  if (!raw) return void 0;
+  try {
+    const data = JSON.parse(raw);
+    if (data.available !== true || data.onConsole !== true || data.loginDone !== true || data.locked !== false || data.displayAsleep !== false || context.uid === void 0 || data.uid !== context.uid || !positivePid(data.pid) || !macTerminals.has(data.bundle)) return void 0;
+    return data.pid;
+  } catch {
+    return void 0;
+  }
+}
+function properties(text) {
+  return Object.fromEntries(text.split("\n").filter((line) => line.includes("=")).map((line) => {
+    const at = line.indexOf("=");
+    return [line.slice(0, at), line.slice(at + 1)];
+  }));
+}
+async function linuxFocus(run, context) {
+  if (!/^(?:unix)?:\d+(?:\.\d+)?$/.test(context.env.DISPLAY ?? "") || context.env.WAYLAND_DISPLAY || context.env.XDG_SESSION_TYPE && context.env.XDG_SESSION_TYPE !== "x11") return void 0;
+  const session = context.env.XDG_SESSION_ID;
+  if (session && !/^[a-zA-Z0-9_-]+$/.test(session)) return void 0;
+  const [raw, window, display] = await Promise.all([
+    run("loginctl", ["show-session", session || "self", "-p", "Active", "-p", "Remote", "-p", "Type", "-p", "LockedHint"]),
+    run("xprop", ["-root", "_NET_ACTIVE_WINDOW"]),
+    run("xset", ["q"])
+  ]);
+  if (!raw || !window || !display) return void 0;
+  const info = properties(raw);
+  if (info.Active !== "yes" || info.Remote !== "no" || info.Type !== "x11" || info.LockedHint !== "no" || !/Monitor is On\b/i.test(display)) return void 0;
+  const id = /_NET_ACTIVE_WINDOW[^\n]*window id # (0x[\da-f]+)/i.exec(window)?.[1];
+  if (!id || /^0x0+$/i.test(id)) return void 0;
+  const owner = await run("xprop", ["-id", id, "_NET_WM_PID"]);
+  const pid = Number(/_NET_WM_PID\(CARDINAL\)\s*=\s*(\d+)\s*$/.exec(owner ?? "")?.[1]);
+  return positivePid(pid) ? pid : void 0;
+}
+async function shouldSuppressCompletion(context = { platform: process.platform, env: process.env, pid: process.pid, uid: process.getuid?.() }, run = runLocal) {
+  if (context.env.SSH_CONNECTION || context.env.SSH_CLIENT || context.env.SSH_TTY || context.env.TMUX || context.env.STY || context.env.CI) return false;
+  try {
+    const activePid = context.platform === "darwin" ? await macFocus(run, context) : context.platform === "linux" ? await linuxFocus(run, context) : void 0;
+    if (activePid === void 0) return false;
+    const raw = await run(context.platform === "darwin" ? "/bin/ps" : "ps", ["-axo", "pid=,ppid=,tty=,comm="]);
+    if (!raw) return false;
+    const processes = parseProcesses(raw);
+    const owner = processes.get(activePid);
+    if (!owner || context.platform === "linux" && !linuxTerminals.has((0, import_node_path6.basename)(owner.command))) return false;
+    return isOnlyLocalTerminal(context.pid, activePid, processes);
+  } catch {
+    return false;
+  }
+}
+
 // src/cli.ts
 var program2 = new Command();
 var agents = ["codex", "claude"];
@@ -6399,7 +6573,7 @@ function canceled(value) {
   }
   return false;
 }
-program2.name("herald").description("The voice of your agents.").version("0.2.2");
+program2.name("herald").description("The voice of your agents.").version("0.2.3");
 program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)").action(async (options) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   Ie("Herald");
@@ -6459,7 +6633,7 @@ program2.command("notify <agent> [payload]", { hidden: true }).action(async (age
   try {
     const input = JSON.parse(agent === "codex" ? payload ?? "" : (0, import_node_fs2.readFileSync)(0, "utf8"));
     const event = (agent === "codex" ? parseCodexEvent : parseClaudeEvent)(input);
-    if (event) await notify(loadConfig(), toNotification(event));
+    if (event && !await shouldSuppressCompletion()) await notify(loadConfig(), toNotification(event));
   } catch {
     console.error("Herald could not deliver an agent notification. Run herald test.");
   }
