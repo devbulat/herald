@@ -51,9 +51,6 @@ async function telegram(env: Env, chatId: number, text: string, fetcher: typeof 
         chat_id: chatId, text, link_preview_options: { is_disabled: true },
         ...(connection ? {
           entities: [{ type: "code", offset: connection.offset, length: connection.token.length }],
-          ...(connection.token.length <= 256 ? {
-            reply_markup: { inline_keyboard: [[{ text: "Copy token", copy_text: { text: connection.token } }]] },
-          } : {}),
         } : {}),
       }),
       signal: AbortSignal.timeout(5000), redirect: "error",
