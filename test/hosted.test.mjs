@@ -58,6 +58,12 @@ test("only authenticated private Telegram /start receives token", async () => {
   assert.equal(calls[0].chat_id, chatId);
   const token = calls[0].text.match(/hr1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)[0];
   assert.equal(await verifyToken(token, secret), chatId);
+  const entity = calls[0].entities[0];
+  assert.deepEqual(entity, { type: "code", offset: calls[0].text.indexOf(token), length: token.length });
+  assert.equal(calls[0].text.slice(entity.offset, entity.offset + entity.length), token);
+  assert.deepEqual(calls[0].reply_markup, { inline_keyboard: [[{ text: "Copy token", copy_text: { text: token } }]] });
+  const longestToken = await issueToken(Number.MAX_SAFE_INTEGER, secret);
+  assert.ok(longestToken.length <= 256);
 });
 test("verified webhook to CLI to server to Telegram, no agent result is forwarded", async () => {
   const calls = [];
