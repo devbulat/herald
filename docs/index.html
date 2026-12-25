@@ -9,6 +9,9 @@
 <style>
 :root{color-scheme:light;--bg:#fafaf8;--ink:#182127;--muted:#606c73;--blue:#138fbb;--line:#e0e4e4;--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
 *{box-sizing:border-box}
+html{scroll-behavior:smooth}
+#install{scroll-margin-top:24px}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:inherit;text-decoration:none}a:hover{color:var(--blue)}a:focus-visible,button:focus-visible{outline:3px solid #80cce4;outline-offset:4px}
 .shell{max-width:1112px;margin:auto;padding:0 48px}
