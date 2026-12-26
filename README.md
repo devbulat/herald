@@ -32,7 +32,7 @@ herald init
 
 The repository includes a bundled JavaScript CLI in `dist/cli.cjs`, so direct Git installation does not need TypeScript or a build step. When changing the source, run `npm run compile` and commit the updated `dist/cli.cjs` file together with it.
 
-Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.4.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
+Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.5.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
 
 ## Telegram setup
 

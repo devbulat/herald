@@ -6494,7 +6494,9 @@ ObjC.import('CoreGraphics');
 function run() {
   const isTrue = value => value === true || value === 1;
   const isFalse = value => value === false || value === 0;
-  const session = ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary());
+  // CGSessionCopyCurrentDictionary returns a CFDictionaryRef, not an ObjC
+  // object. Unwrapping the raw reference silently omits the session keys.
+  const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()));
   if (!session || !isTrue(session.kCGSSessionOnConsoleKey) || !isTrue(session.kCGSessionLoginDoneKey)) {
     return JSON.stringify({ available: false });
   }
@@ -6754,7 +6756,7 @@ function canceled(value) {
   }
   return false;
 }
-program2.name("herald").description("The voice of your agents.").version("0.2.4");
+program2.name("herald").description("The voice of your agents.").version("0.2.5");
 program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)").action(async (options) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   Ie("Herald");

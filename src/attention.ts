@@ -35,7 +35,9 @@ ObjC.import('CoreGraphics');
 function run() {
   const isTrue = value => value === true || value === 1;
   const isFalse = value => value === false || value === 0;
-  const session = ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary());
+  // CGSessionCopyCurrentDictionary returns a CFDictionaryRef, not an ObjC
+  // object. Unwrapping the raw reference silently omits the session keys.
+  const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()));
   if (!session || !isTrue(session.kCGSSessionOnConsoleKey) || !isTrue(session.kCGSessionLoginDoneKey)) {
     return JSON.stringify({ available: false });
   }

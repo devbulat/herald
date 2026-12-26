@@ -60,7 +60,7 @@ function canceled<T>(value: T | symbol): value is symbol {
   return false;
 }
 
-program.name("herald").description("The voice of your agents.").version("0.2.4");
+program.name("herald").description("The voice of your agents.").version("0.2.5");
 program.command("init").description("Configure notifications and install agent integrations")
   .option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)")
   .action(async (options: { apiUrl?: string }) => {

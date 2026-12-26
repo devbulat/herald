@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import { inspectAttention, shouldSuppressCompletion } from "../dist/attention.js";
 
 const mac = { platform: "darwin", env: {}, pid: 55, uid: 501 };
@@ -169,4 +170,55 @@ test("Kitty queries only an existing local socket and checks focused window plus
   const noSocket = await inspectAttention({ ...ctx, env: { ...ctx.env, KITTY_LISTEN_ON: "tcp:127.0.0.1:1234" } }, run(1, 20, processes("pts/1", "kitty")));
   assert.equal(noSocket.method, "fallback");
   assert.equal(noSocket.suppress, true);
+});
+
+test("macOS JXA probe casts the CFDictionaryRef before reading session keys", async () => {
+  // Exercise the actual JXA script, not just a preconstructed probe result.
+  // Like the macOS bridge, unwrapping a raw CF reference does not expose keys.
+  const rawRef = Symbol("CFDictionaryRef");
+  const makeRunner = (overrides = {}, displayAsleep = 0) => async (command, args) => {
+    if (command === "/usr/bin/osascript" && args[0] === "-l") {
+      const dictionary = {
+        kCGSSessionUserIDKey: 501,
+        kCGSSessionOnConsoleKey: true,
+        kCGSessionLoginDoneKey: true,
+        ...overrides,
+      };
+      const ObjC = {
+        import() {},
+        castRefToObject(ref) {
+          assert.equal(ref, rawRef);
+          return dictionary;
+        },
+        deepUnwrap(ref) { return ref === rawRef ? {} : ref; },
+        unwrap(value) { return value; },
+      };
+      const $ = {
+        CGSessionCopyCurrentDictionary: () => rawRef,
+        CGMainDisplayID: () => 1,
+        CGDisplayIsAsleep: () => displayAsleep,
+        NSWorkspace: { sharedWorkspace: { frontmostApplication: {
+          processIdentifier: 10, bundleIdentifier: macState.bundle,
+        } } },
+      };
+      return runInNewContext(args[3] + "\nrun()", { ObjC, $ });
+    }
+    if (command === "/bin/ps") return processes("s001", "ghostty");
+    if (command === "/usr/bin/osascript" && args[0] === "-e") return "/dev/ttys001";
+  };
+  const unlocked = await inspectAttention(mac, makeRunner());
+  assert.equal(unlocked.screen, "unlocked and awake");
+  assert.equal(unlocked.method, "adapter");
+  assert.equal(unlocked.suppress, true);
+  const locked = await inspectAttention(mac, makeRunner({ CGSSessionScreenIsLocked: true }));
+  assert.equal(locked.screen, "locked");
+  assert.equal(locked.suppress, false);
+  const asleep = await inspectAttention(mac, makeRunner({}, 1));
+  assert.equal(asleep.screen, "asleep");
+  assert.equal(asleep.suppress, false);
+  for (const flags of [
+    { kCGSSessionUserIDKey: 502 },
+    { kCGSSessionOnConsoleKey: false },
+    { kCGSessionLoginDoneKey: false },
+  ]) assert.equal(await shouldSuppressCompletion(mac, makeRunner(flags)), false);
 });
