@@ -66,9 +66,19 @@ test("only authenticated private Telegram /start receives token", async () => {
   assert.equal(calls[0].chat_id, chatId);
   const token = calls[0].text.match(/hr1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/)[0];
   assert.equal(await verifyToken(token, secret), chatId);
-  const entity = calls[0].entities[0];
-  assert.deepEqual(entity, { type: "code", offset: calls[0].text.indexOf(token), length: token.length });
-  assert.equal(calls[0].text.slice(entity.offset, entity.offset + entity.length), token);
+  const entities = calls[0].entities;
+  const text = calls[0].text;
+  assert.deepEqual(entities.map(({ type, offset, length }) => ({ type, text: text.slice(offset, offset + length) })), [
+    { type: "bold", text: "Welcome to Herald!" },
+    { type: "code", text: token },
+    { type: "bold", text: "Terminal commands:" },
+    { type: "code", text: "herald status" },
+    { type: "code", text: "herald renew" },
+    { type: "code", text: "herald renew" },
+  ]);
+  for (let i = 1; i < entities.length; i++) {
+    assert.ok(entities[i - 1].offset + entities[i - 1].length <= entities[i].offset);
+  }
   assert.equal(calls[0].reply_markup, undefined);
   assert.match(calls[0].text, /365 days/);
   assert.match(calls[0].text, /herald status/);

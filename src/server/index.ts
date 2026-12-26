@@ -43,16 +43,16 @@ async function secretMatches(actual: string | null, expected: string): Promise<b
   for (let i = 0; i < first.length; i++) mismatch |= first[i]! ^ second[i]!;
   return mismatch === 0;
 }
-async function telegram(env: Env, chatId: number, text: string, fetcher: typeof fetch, connection?: { token: string; offset: number }): Promise<boolean> {
+type TelegramEntity = { type: "bold" | "code"; offset: number; length: number };
+
+async function telegram(env: Env, chatId: number, text: string, fetcher: typeof fetch, entities?: TelegramEntity[]): Promise<boolean> {
   if (!/^\d+:[A-Za-z0-9_-]+$/.test(env.TELEGRAM_BOT_TOKEN ?? "")) return false;
   try {
     const res = await fetcher(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId, text, link_preview_options: { is_disabled: true },
-        ...(connection ? {
-          entities: [{ type: "code", offset: connection.offset, length: connection.token.length }],
-        } : {}),
+        ...(entities?.length ? { entities } : {}),
       }),
       signal: AbortSignal.timeout(5000), redirect: "error",
     });
@@ -82,7 +82,14 @@ export async function handleRequest(request: Request, env: Env, fetcher: typeof 
       const intro = "Welcome to Herald!\n\nCopy this connection token into herald init:\n\n";
       const text = intro + token +
         `\n\nKeep it private. It is valid for ${TOKEN_LIFETIME_DAYS} days. Anyone with this token can send Herald alerts to your chat until expiry.\n\nTerminal commands:\nherald status — check connection and token expiry.\nherald renew — update your connection token. Send /start here to get a new token, then run herald renew. No need to reinstall hooks.`;
-      const sent = await telegram(env, chat.id, text, fetcher, { token, offset: intro.length });
+      // Telegram entity offsets and JavaScript string indices both use UTF-16.
+      // Keep the token, commands and headings separate, without Markdown escaping.
+      const entities: TelegramEntity[] = [{ type: "code", offset: intro.length, length: token.length }];
+      for (const match of text.matchAll(/Welcome to Herald!|Terminal commands:|herald status|herald renew/g)) {
+        entities.push({ type: match[0].startsWith("herald ") ? "code" : "bold", offset: match.index!, length: match[0].length });
+      }
+      entities.sort((a, b) => a.offset - b.offset);
+      const sent = await telegram(env, chat.id, text, fetcher, entities);
       return json(sent ? 200 : 502, sent);
     }
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
