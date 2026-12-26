@@ -1,11 +1,15 @@
 import type { HostedConfig } from "../types.js";
-import type { Notification } from "../protocol.js";
+import type { HostedNotification } from "../protocol.js";
 
 // Public production origin; no server credentials are included in the CLI.
 export const DEFAULT_HERALD_API_URL = "https://herald-api.bulat-dev.workers.dev";
 export const HERALD_BOT_URL = "https://t.me/AgentHeraldBot";
 
-export async function sendHosted(config: HostedConfig, event: Notification, request: typeof fetch = fetch): Promise<void> {
+export class HostedAuthError extends Error {
+  constructor() { super("Herald token expired or invalid. Send /start to @AgentHeraldBot and run herald renew."); }
+}
+
+export async function sendHosted(config: HostedConfig, event: HostedNotification, request: typeof fetch = fetch): Promise<void> {
   let result: Response;
   try {
     result = await request(config.herald.apiUrl + "/notifications", {
@@ -18,7 +22,7 @@ export async function sendHosted(config: HostedConfig, event: Notification, requ
   } catch {
     throw new Error("Could not reach Herald. Check your connection and API URL.");
   }
-  if (result.status === 401) throw new Error("Herald token expired or invalid. Send /start to @AgentHeraldBot and run herald init.");
+  if (result.status === 401) throw new HostedAuthError();
   if (result.status === 429) throw new Error("Herald rate limit reached. Try again later.");
   if (!result.ok) throw new Error("Herald could not deliver the notification.");
   const body = await result.json().catch(() => null) as { ok?: boolean } | null;

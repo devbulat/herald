@@ -5,9 +5,12 @@ import { readFileSync, realpathSync } from "node:fs";
 import { configPath, loadConfig, saveConfig, validateConfig, isConnectionToken, validateApiUrl } from "./config.js";
 import { configureCodex, parseCodexEvent } from "./adapters/codex.js";
 import { configureClaude, parseClaudeEvent } from "./adapters/claude.js";
-import { notify, toNotification } from "./providers/notify.js";
-import { inspectAttention, shouldSuppressCompletion } from "./attention.js";
-import { DEFAULT_HERALD_API_URL, HERALD_BOT_URL } from "./providers/herald.js";
+import { notify } from "./providers/notify.js";
+import { inspectAttention } from "./attention.js";
+import { DEFAULT_HERALD_API_URL, HERALD_BOT_URL, HostedAuthError } from "./providers/herald.js";
+import { expiryDescription } from "./connection.js";
+import { renewHostedToken } from "./renewal.js";
+import { deliverCompletion } from "./completion.js";
 import type { Agent, Config, IntegrationAction, IntegrationStatus } from "./types.js";
 
 const program = new Command();
@@ -60,7 +63,7 @@ function canceled<T>(value: T | symbol): value is symbol {
   return false;
 }
 
-program.name("herald").description("The voice of your agents.").version("0.2.5");
+program.name("herald").description("The voice of your agents.").version("0.2.6");
 program.command("init").description("Configure notifications and install agent integrations")
   .option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)")
   .action(async (options: { apiUrl?: string }) => {
@@ -98,6 +101,22 @@ program.command("init").description("Configure notifications and install agent i
   for (const agent of selected) runIntegrations(agent, "install");
   p.outro(process.exitCode ? "Setup partially completed; see messages above." : "Herald is ready.");
 });
+program.command("renew").description("Update the Herald Bot connection token without reinstalling hooks").action(async () => {
+  const config = loadConfig();
+  if (config.provider !== "herald") throw new Error("herald renew is only for Herald Bot. Run herald init to change a custom bot.");
+  if (!process.stdin.isTTY) throw new Error("herald renew requires an interactive terminal.");
+  p.intro("Renew Herald connection");
+  p.note(`Send /start to ${HERALD_BOT_URL} and copy your new connection token.`);
+  const token = await p.password({
+    message: "New Herald connection token",
+    validate: value => !isConnectionToken(value.trim()) ? "Enter the connection token from the bot."
+      : value.trim() === config.herald.token ? "This is your current token. Send /start again for a new one." : undefined,
+  });
+  if (canceled(token)) return;
+  const renewed = await renewHostedToken(config, token.trim());
+  p.log.success("Connection renewed. Telegram test delivered. Existing hooks were kept.");
+  p.outro(expiryDescription(renewed.herald.token));
+});
 program.command("install [agent]").description("Install integrations (codex, claude, all)").action((agent = "all") => {
   loadConfig();
   runIntegrations(agent, "install");
@@ -109,7 +128,11 @@ program.command("uninstall [agent]").description("Remove Herald integrations onl
   else console.log("Uninstall complete. No Herald integrations were connected. Telegram configuration kept.");
 });
 program.command("status").description("Show configuration location and integration status").action(() => {
-  try { const config = loadConfig(); console.log(`Provider: ${config.provider === "herald" ? "Herald Bot" : "Custom Telegram Bot"} (configured)`); }
+  try {
+    const config = loadConfig();
+    console.log(`Provider: ${config.provider === "herald" ? "Herald Bot" : "Custom Telegram Bot"} (configured)`);
+    if (config.provider === "herald") console.log("Connection token: " + expiryDescription(config.herald.token));
+  }
   catch { console.log("Provider: not configured or invalid"); }
   console.log("Config: " + configPath());
   runIntegrations("all", "status");
@@ -125,6 +148,10 @@ program.command("doctor").description("Diagnose local terminal focus and notific
   console.log("Session: " + report.session);
   console.log("Reason: " + report.reason);
   console.log("Notification: " + (report.suppress ? "suppressed" : "would send"));
+  try {
+    const config = loadConfig();
+    if (config.provider === "herald") console.log("Connection token: " + expiryDescription(config.herald.token));
+  } catch { console.log("Provider: not configured or invalid"); }
   console.log("Local check only; no notification sent.");
 });
 program.command("test").description("Send a Telegram test message").action(async () => {
@@ -136,10 +163,10 @@ program.command("notify <agent> [payload]", { hidden: true }).action(async (agen
   try {
     const input: unknown = JSON.parse(agent === "codex" ? payload ?? "" : readFileSync(0, "utf8"));
     const event = (agent === "codex" ? parseCodexEvent : parseClaudeEvent)(input);
-    if (event && !await shouldSuppressCompletion()) await notify(loadConfig(), toNotification(event));
-  } catch {
+    if (event) await deliverCompletion(loadConfig(), event);
+  } catch (error) {
     // Notification failure must not block the agent or leak payload contents.
-    console.error("Herald could not deliver an agent notification. Run herald test.");
+    console.error(error instanceof HostedAuthError ? error.message : "Herald could not deliver an agent notification. Run herald test.");
   }
 });
 program.parseAsync().catch((error: unknown) => {

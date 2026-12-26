@@ -32,7 +32,7 @@ herald init
 
 The repository includes a bundled JavaScript CLI in `dist/cli.cjs`, so direct Git installation does not need TypeScript or a build step. When changing the source, run `npm run compile` and commit the updated `dist/cli.cjs` file together with it.
 
-Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.5.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
+Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.6.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
 
 ## Telegram setup
 
@@ -44,7 +44,7 @@ Choose **Herald Bot** in `herald init`:
 2. Press Start and copy the connection token.
 3. Paste it into the CLI, explicitly select one or both agents (Space to toggle, Enter to confirm), and receive a test notification. No agents are preselected.
 
-No BotFather setup or chat ID lookup is required. Connection tokens expire after 90 days; run `/start` and `herald init` again to renew. The signed token includes your Telegram chat ID and expiry. Keep it private: anyone with the token can send fixed-format Herald notifications to your chat until it expires. Issuing a new token does not revoke older tokens. You can block the bot to stop messages.
+No BotFather setup or chat ID lookup is required. New connection tokens expire after 365 days; existing 90-day tokens keep their original expiry. Send `/start` to the bot and run `herald renew` to replace your token without reinstalling any hooks. The signed token includes your Telegram chat ID and expiry. Keep it private: anyone with the token can send fixed-format Herald notifications to your chat until it expires. Issuing a new token does not revoke older tokens. You can block the bot to stop messages.
 
 The CLI uses the official Herald API by default; no server URL or BotFather token is needed. To use a self-hosted Herald API, run `herald init --api-url https://<your-worker>.<your-account>.workers.dev` or set `HERALD_API_URL`.
 
@@ -71,9 +71,16 @@ Choose **Custom Telegram Bot** in `herald init`.
 | `herald init` | Configure Telegram interactively and install integrations |
 | `herald install [codex\|claude\|all]` | Install integrations (default: all) |
 | `herald uninstall [codex\|claude\|all]` | Remove Herald's integrations, preserve Telegram config |
-| `herald status` | Show local configuration and which agents are connected to Herald |
+| `herald status` | Show local configuration, token expiry and which agents are connected to Herald |
+| `herald renew` | Replace the Herald Bot token without changing agent integrations |
 | `herald doctor` | Explain terminal focus detection and whether completion would notify (local only) |
 | `herald test` | Send a test message |
+
+## Connection token renewal
+
+With Herald Bot, `herald status` and `herald doctor` show the expiry encoded in the local token. The server remains authoritative for validity; `herald test` verifies delivery. On the first completion event in the last 7 days before expiry, Herald attempts to send a Telegram reminder even if the originating terminal is focused. A confirmed reminder is remembered locally per token and installation (no database). Failed deliveries can retry at subsequent completions; another machine or a lost response may produce another reminder. No background scheduling is used, so there is no reminder if an agent never completes a turn during that window.
+
+When a token expires, agent work continues, but the hosted API rejects notifications. Send `/start` to [@AgentHeraldBot](https://t.me/AgentHeraldBot), then run `herald renew` and paste the new token. Renewal sends a test notification before saving the new credential; it leaves your existing hooks and API origin unchanged. Custom Telegram Bot mode does not use Herald connection tokens or renewal reminders.
 
 ## Smart delivery by default
 
@@ -126,7 +133,7 @@ Tests use temporary config files and a mocked Telegram request; no bot token or 
 
 ## Scope
 
-One notification type: turn completed (plus test notifications). No separate analytics or telemetry. The shared API receives the limited fields needed to deliver alerts. No published npm release yet.
+Agent notifications cover turn completion only (plus test notifications and hosted connection expiry reminders). No separate analytics or telemetry. The shared API receives the limited fields needed to deliver alerts. No published npm release yet.
 
 Official integration docs: [Codex notifications](https://learn.chatgpt.com/docs/config-file/config-advanced), [Claude Code hooks](https://code.claude.com/docs/en/hooks), [Telegram Bot API](https://core.telegram.org/bots/api).
 

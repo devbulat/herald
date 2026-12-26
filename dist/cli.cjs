@@ -6099,7 +6099,7 @@ var M2 = { message: (t = "", { symbol: n = import_picocolors2.default.gray(o) } 
 var J2 = `${import_picocolors2.default.gray(o)}  `;
 
 // src/cli.ts
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 
 // src/config.ts
 var import_node_os = require("node:os");
@@ -6328,6 +6328,11 @@ async function sendTelegram(config, text, request = fetch) {
 // src/providers/herald.ts
 var DEFAULT_HERALD_API_URL = "https://herald-api.bulat-dev.workers.dev";
 var HERALD_BOT_URL = "https://t.me/AgentHeraldBot";
+var HostedAuthError = class extends Error {
+  constructor() {
+    super("Herald token expired or invalid. Send /start to @AgentHeraldBot and run herald renew.");
+  }
+};
 async function sendHosted(config, event, request = fetch) {
   let result;
   try {
@@ -6341,7 +6346,7 @@ async function sendHosted(config, event, request = fetch) {
   } catch {
     throw new Error("Could not reach Herald. Check your connection and API URL.");
   }
-  if (result.status === 401) throw new Error("Herald token expired or invalid. Send /start to @AgentHeraldBot and run herald init.");
+  if (result.status === 401) throw new HostedAuthError();
   if (result.status === 429) throw new Error("Herald rate limit reached. Try again later.");
   if (!result.ok) throw new Error("Herald could not deliver the notification.");
   const body = await result.json().catch(() => null);
@@ -6702,6 +6707,113 @@ async function shouldSuppressCompletion(context = defaultContext(), run = runLoc
   return (await inspectAttention(context, run)).suppress;
 }
 
+// src/connection.ts
+var DAY_SECONDS = 24 * 60 * 60;
+var EXPIRY_WARNING_DAYS = 7;
+var EXPIRY_WARNING_SECONDS = EXPIRY_WARNING_DAYS * DAY_SECONDS;
+function connectionExpiry(token) {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3 || parts[0] !== "hr1" || !/^[A-Za-z0-9_-]{1,256}$/.test(parts[1])) return void 0;
+    const encoded = parts[1].replaceAll("-", "+").replaceAll("_", "/");
+    const bytes = Uint8Array.from(atob(encoded + "=".repeat((4 - encoded.length % 4) % 4)), (c) => c.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (payload.aud !== "herald-notify" || !Number.isSafeInteger(payload.exp) || payload.exp <= 0 || payload.exp > 864e10) return void 0;
+    return payload.exp;
+  } catch {
+    return void 0;
+  }
+}
+function expiryDescription(token, now = Math.floor(Date.now() / 1e3)) {
+  const expiry = connectionExpiry(token);
+  if (expiry === void 0) return "Unknown \u2014 run herald test to verify the connection.";
+  if (expiry <= now) return "Expired \u2014 send /start to @AgentHeraldBot, then run herald renew.";
+  const days = Math.ceil((expiry - now) / DAY_SECONDS);
+  const date = new Date(expiry * 1e3).toISOString().slice(0, 10);
+  return `${days} day${days === 1 ? "" : "s"} remaining (expires ${date} UTC)` + (expiry - now <= EXPIRY_WARNING_SECONDS ? " \u2014 run herald renew soon." : "");
+}
+
+// src/renewal.ts
+var import_node_crypto2 = require("node:crypto");
+var import_node_fs2 = require("node:fs");
+var import_node_path7 = require("node:path");
+var LOCK_STALE_MS = 6e4;
+function missing(error) {
+  return error.code === "ENOENT";
+}
+function unlinkOptional(path) {
+  try {
+    (0, import_node_fs2.unlinkSync)(path);
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+}
+function acquireLock(path) {
+  try {
+    return (0, import_node_fs2.openSync)(path, "wx", 384);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    try {
+      if (Date.now() - (0, import_node_fs2.statSync)(path).mtimeMs <= LOCK_STALE_MS) return void 0;
+      unlinkOptional(path);
+    } catch (error2) {
+      if (!missing(error2)) throw error2;
+    }
+    try {
+      return (0, import_node_fs2.openSync)(path, "wx", 384);
+    } catch (error2) {
+      if (error2.code === "EEXIST") return void 0;
+      throw error2;
+    }
+  }
+}
+async function warnIfExpiring(config, request = fetch, file = configPath(), now = Math.floor(Date.now() / 1e3)) {
+  if (config.provider !== "herald") return false;
+  const expiry = connectionExpiry(config.herald.token);
+  if (expiry === void 0 || expiry <= now || expiry - now > EXPIRY_WARNING_SECONDS) return false;
+  const fingerprint = (0, import_node_crypto2.createHash)("sha256").update(config.herald.apiUrl).update("\0").update(config.herald.token).digest("hex");
+  const dir = (0, import_node_path7.join)((0, import_node_path7.dirname)(file), "expiry-warnings");
+  const marker2 = (0, import_node_path7.join)(dir, fingerprint + ".sent");
+  if (readOptional(marker2) !== void 0) return false;
+  (0, import_node_fs2.mkdirSync)(dir, { recursive: true, mode: 448 });
+  const lockPath = marker2 + ".lock";
+  const lock = acquireLock(lockPath);
+  if (lock === void 0) return false;
+  try {
+    if (readOptional(marker2) !== void 0) return false;
+    await sendHosted(config, { type: "token.expiring" }, request);
+    writeAtomic(marker2, "sent\n", true);
+    return true;
+  } finally {
+    (0, import_node_fs2.closeSync)(lock);
+    unlinkOptional(lockPath);
+  }
+}
+async function renewHostedToken(config, token, request = fetch, file = configPath()) {
+  if (config.provider !== "herald") throw new Error("herald renew is only for Herald Bot. Run herald init to change a custom bot.");
+  if (token === config.herald.token) throw new Error("This is the current token. Send /start to @AgentHeraldBot to get a new one.");
+  const candidate = validateConfig({ provider: "herald", herald: { ...config.herald, token } });
+  await sendHosted(candidate, { type: "test" }, request);
+  saveConfig(candidate, file);
+  return candidate;
+}
+
+// src/completion.ts
+async function deliverCompletion(config, event, request = fetch, suppress = shouldSuppressCompletion, file = configPath(), report = console.error) {
+  const warning = warnIfExpiring(config, request, file).catch((error) => {
+    report(error instanceof HostedAuthError ? error.message : "Herald could not deliver its token expiry reminder. It will retry on a later completion.");
+  });
+  try {
+    if (!await suppress()) await notify(config, toNotification(event), request);
+    else if (config.provider === "herald") {
+      const expiry = connectionExpiry(config.herald.token);
+      if (expiry !== void 0 && expiry <= Math.floor(Date.now() / 1e3)) report(new HostedAuthError().message);
+    }
+  } finally {
+    await warning;
+  }
+}
+
 // src/cli.ts
 var program2 = new Command();
 var agents = ["codex", "claude"];
@@ -6709,7 +6821,7 @@ function isAgent(agent) {
   return agents.includes(agent);
 }
 function commandFor(agent) {
-  return [process.execPath, (0, import_node_fs2.realpathSync)(process.argv[1]), "notify", agent];
+  return [process.execPath, (0, import_node_fs3.realpathSync)(process.argv[1]), "notify", agent];
 }
 function agentLabel(agent) {
   return agent === "codex" ? "Codex" : "Claude Code";
@@ -6756,7 +6868,7 @@ function canceled(value) {
   }
   return false;
 }
-program2.name("herald").description("The voice of your agents.").version("0.2.5");
+program2.name("herald").description("The voice of your agents.").version("0.2.6");
 program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)").action(async (options) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   Ie("Herald");
@@ -6792,6 +6904,21 @@ program2.command("init").description("Configure notifications and install agent 
   for (const agent of selected) runIntegrations(agent, "install");
   Se(process.exitCode ? "Setup partially completed; see messages above." : "Herald is ready.");
 });
+program2.command("renew").description("Update the Herald Bot connection token without reinstalling hooks").action(async () => {
+  const config = loadConfig();
+  if (config.provider !== "herald") throw new Error("herald renew is only for Herald Bot. Run herald init to change a custom bot.");
+  if (!process.stdin.isTTY) throw new Error("herald renew requires an interactive terminal.");
+  Ie("Renew Herald connection");
+  Me(`Send /start to ${HERALD_BOT_URL} and copy your new connection token.`);
+  const token = await ge({
+    message: "New Herald connection token",
+    validate: (value) => !isConnectionToken(value.trim()) ? "Enter the connection token from the bot." : value.trim() === config.herald.token ? "This is your current token. Send /start again for a new one." : void 0
+  });
+  if (canceled(token)) return;
+  const renewed = await renewHostedToken(config, token.trim());
+  M2.success("Connection renewed. Telegram test delivered. Existing hooks were kept.");
+  Se(expiryDescription(renewed.herald.token));
+});
 program2.command("install [agent]").description("Install integrations (codex, claude, all)").action((agent = "all") => {
   loadConfig();
   runIntegrations(agent, "install");
@@ -6806,6 +6933,7 @@ program2.command("status").description("Show configuration location and integrat
   try {
     const config = loadConfig();
     console.log(`Provider: ${config.provider === "herald" ? "Herald Bot" : "Custom Telegram Bot"} (configured)`);
+    if (config.provider === "herald") console.log("Connection token: " + expiryDescription(config.herald.token));
   } catch {
     console.log("Provider: not configured or invalid");
   }
@@ -6823,6 +6951,12 @@ program2.command("doctor").description("Diagnose local terminal focus and notifi
   console.log("Session: " + report.session);
   console.log("Reason: " + report.reason);
   console.log("Notification: " + (report.suppress ? "suppressed" : "would send"));
+  try {
+    const config = loadConfig();
+    if (config.provider === "herald") console.log("Connection token: " + expiryDescription(config.herald.token));
+  } catch {
+    console.log("Provider: not configured or invalid");
+  }
   console.log("Local check only; no notification sent.");
 });
 program2.command("test").description("Send a Telegram test message").action(async () => {
@@ -6832,11 +6966,11 @@ program2.command("test").description("Send a Telegram test message").action(asyn
 program2.command("notify <agent> [payload]", { hidden: true }).action(async (agent, payload) => {
   if (!isAgent(agent)) throw new Error("Unknown agent.");
   try {
-    const input = JSON.parse(agent === "codex" ? payload ?? "" : (0, import_node_fs2.readFileSync)(0, "utf8"));
+    const input = JSON.parse(agent === "codex" ? payload ?? "" : (0, import_node_fs3.readFileSync)(0, "utf8"));
     const event = (agent === "codex" ? parseCodexEvent : parseClaudeEvent)(input);
-    if (event && !await shouldSuppressCompletion()) await notify(loadConfig(), toNotification(event));
-  } catch {
-    console.error("Herald could not deliver an agent notification. Run herald test.");
+    if (event) await deliverCompletion(loadConfig(), event);
+  } catch (error) {
+    console.error(error instanceof HostedAuthError ? error.message : "Herald could not deliver an agent notification. Run herald test.");
   }
 });
 program2.parseAsync().catch((error) => {

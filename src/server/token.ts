@@ -1,5 +1,6 @@
+import { DAY_SECONDS, TOKEN_LIFETIME_DAYS } from "../connection.js";
 const prefix = "hr1";
-export const TOKEN_TTL = 90 * 24 * 60 * 60;
+export const TOKEN_TTL = TOKEN_LIFETIME_DAYS * DAY_SECONDS;
 const encoder = new TextEncoder();
 
 function encode(bytes: Uint8Array): string {
@@ -24,7 +25,7 @@ export async function issueToken(chatId: number, secret: string, now = Math.floo
   const signature = await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(message));
   return message + "." + encode(new Uint8Array(signature));
 }
-export async function verifyToken(token: string, secret: string, now = Math.floor(Date.now() / 1000)): Promise<number | null> {
+export async function verifyTokenClaims(token: string, secret: string, now = Math.floor(Date.now() / 1000)): Promise<{ chatId: number; exp: number } | null> {
   if (!/^hr1\.[A-Za-z0-9_-]{1,256}\.[A-Za-z0-9_-]{43}$/.test(token)) return null;
   try {
     const [version, payload, signature] = token.split(".") as [string, string, string];
@@ -35,6 +36,10 @@ export async function verifyToken(token: string, secret: string, now = Math.floo
     const data = JSON.parse(new TextDecoder().decode(decode(payload)));
     if (data.aud !== "herald-notify" || !validChatId(data.chatId) || !Number.isSafeInteger(data.exp) ||
         data.exp <= now || data.exp > now + TOKEN_TTL) return null;
-    return data.chatId;
+    return { chatId: data.chatId, exp: data.exp };
   } catch { return null; }
+}
+
+export async function verifyToken(token: string, secret: string, now = Math.floor(Date.now() / 1000)): Promise<number | null> {
+  return (await verifyTokenClaims(token, secret, now))?.chatId ?? null;
 }

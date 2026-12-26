@@ -64,7 +64,8 @@ The server is a stateless Cloudflare Worker. No database, queue, domain purchase
 
 ## Security and limits
 
-- Signed, 90-day HMAC-SHA256 tokens encode a private chat ID and expiry. No per-user revocation is possible without state; rotating the signing secret revokes all tokens. Blocking the bot stops Telegram delivery.
+- Signed, 365-day HMAC-SHA256 tokens (existing 90-day tokens keep their original expiry) encode a private chat ID and expiry. No per-user revocation is possible without state; rotating the signing secret revokes all tokens. Blocking the bot stops Telegram delivery.
+- Expiry reminders use the same authenticated and rate-limited endpoint; only a verified token expiring within 7 days can request one. The CLI records successful delivery locally, not on the Worker.
 - Never use an arbitrary supplied chat ID for notification routing: the chat ID comes exclusively from the verified token. Webhook requests require the configured Telegram secret and only private user-originated `/start` messages issue tokens.
 - Only fixed event types are accepted. Project names are bounded and sanitized; no prompts, full paths, code or agent responses are accepted. Requests have body limits.
 - Per-chat and per-IP rate limits are approximate and per Cloudflare location. They reduce abuse but do not guarantee a global hard cap. Keep the Worker on the Free plan if you want the free daily quota to be a hard cost boundary. Telegram may return rate limits independently.

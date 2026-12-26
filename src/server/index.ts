@@ -1,4 +1,5 @@
-import { issueToken, verifyToken } from "./token.js";
+import { DAY_SECONDS, EXPIRY_WARNING_SECONDS, TOKEN_LIFETIME_DAYS } from "../connection.js";
+import { issueToken, verifyTokenClaims } from "./token.js";
 import { formatNotification, parseNotification } from "../protocol.js";
 import { object } from "../types.js";
 
@@ -80,7 +81,7 @@ export async function handleRequest(request: Request, env: Env, fetcher: typeof 
       const token = await issueToken(chat.id, env.TOKEN_SIGNING_SECRET);
       const intro = "Welcome to Herald!\n\nCopy this connection token into herald init:\n\n";
       const text = intro + token +
-        "\n\nKeep it private. It is valid for 90 days. Send /start again when it expires. Anyone with this token can send Herald alerts to your chat until expiry.";
+        `\n\nKeep it private. It is valid for ${TOKEN_LIFETIME_DAYS} days. Anyone with this token can send Herald alerts to your chat until expiry.\n\nTerminal commands:\nherald status — check connection and token expiry.\nherald renew — update your connection token. Send /start here to get a new token, then run herald renew. No need to reinstall hooks.`;
       const sent = await telegram(env, chat.id, text, fetcher, { token, offset: intro.length });
       return json(sent ? 200 : 502, sent);
     }
@@ -88,12 +89,21 @@ export async function handleRequest(request: Request, env: Env, fetcher: typeof 
     if (!(await env.IP_RATE_LIMIT.limit({ key: ip })).success) return json(429, false);
     const authorization = request.headers.get("Authorization") ?? "";
     if (!authorization.startsWith("Bearer ")) return json(401, false);
-    const chatId = await verifyToken(authorization.slice(7), env.TOKEN_SIGNING_SECRET);
-    if (chatId === null) return json(401, false);
+    const now = Math.floor(Date.now() / 1000);
+    const claims = await verifyTokenClaims(authorization.slice(7), env.TOKEN_SIGNING_SECRET, now);
+    if (claims === null) return json(401, false);
     let event;
     try { event = parseNotification(await boundedJson(request, 2048)); } catch { return json(400, false); }
-    if (!(await env.USER_RATE_LIMIT.limit({ key: "notify:" + chatId })).success) return json(429, false);
-    const sent = await telegram(env, chatId, formatNotification(event), fetcher);
+    let text: string;
+    if (event.type === "token.expiring") {
+      const remaining = claims.exp - now;
+      // Never trust a client-supplied expiry or accept expired credentials.
+      if (remaining <= 0 || remaining > EXPIRY_WARNING_SECONDS) return json(400, false);
+      const days = Math.ceil(remaining / DAY_SECONDS);
+      text = `⚠️ Herald connection expiring\n\nYour connection token expires in ${days} day${days === 1 ? "" : "s"} or less.\n\nSend /start here, then run herald renew in your terminal. Use herald status to check the expiry.`;
+    } else text = formatNotification(event);
+    if (!(await env.USER_RATE_LIMIT.limit({ key: "notify:" + claims.chatId })).success) return json(429, false);
+    const sent = await telegram(env, claims.chatId, text, fetcher);
     return json(sent ? 200 : 502, sent);
   } catch { return json(500, false); }
 }

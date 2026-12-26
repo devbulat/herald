@@ -1,15 +1,23 @@
 import { test } from "node:test";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { issueToken, verifyToken, TOKEN_TTL } from "../dist/server/token.js";
 import { handleRequest } from "../dist/server/index.js";
-import { validateConfig } from "../dist/config.js";
+import { loadConfig, saveConfig, validateConfig } from "../dist/config.js";
 import { notify, toNotification } from "../dist/providers/notify.js";
 import { parseNotification } from "../dist/protocol.js";
-import { DEFAULT_HERALD_API_URL } from "../dist/providers/herald.js";
+import { DEFAULT_HERALD_API_URL, HostedAuthError } from "../dist/providers/herald.js";
 
 test("official Herald API is configured by default", () => {
   assert.equal(DEFAULT_HERALD_API_URL, "https://herald-api.bulat-dev.workers.dev");
 });
+
+import { connectionExpiry, expiryDescription, DAY_SECONDS, EXPIRY_WARNING_SECONDS } from "../dist/connection.js";
+import { warnIfExpiring, renewHostedToken } from "../dist/renewal.js";
+import { deliverCompletion } from "../dist/completion.js";
 
 const secret = "ab".repeat(32);
 const webhookSecret = "fake_webhook_secret_for_testing_only_12345";
@@ -62,6 +70,9 @@ test("only authenticated private Telegram /start receives token", async () => {
   assert.deepEqual(entity, { type: "code", offset: calls[0].text.indexOf(token), length: token.length });
   assert.equal(calls[0].text.slice(entity.offset, entity.offset + entity.length), token);
   assert.equal(calls[0].reply_markup, undefined);
+  assert.match(calls[0].text, /365 days/);
+  assert.match(calls[0].text, /herald status/);
+  assert.match(calls[0].text, /herald renew/);
 });
 test("verified webhook to CLI to server to Telegram, no agent result is forwarded", async () => {
   const calls = [];
@@ -116,4 +127,141 @@ test("legacy custom bot config migrates in memory and hosted sender never expose
   assert.throws(() => validateConfig({ provider: "herald", herald: { token, apiUrl: "http://example.com/" } }));
   assert.throws(() => validateConfig({ provider: "herald", herald: { token, apiUrl: "https://example.com/path" } }));
   assert.throws(() => parseNotification({ type: "test", message: "private" }));
+});
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+const tokenExpiringIn = (seconds, now = nowSeconds()) => issueToken(chatId, secret, now - TOKEN_TTL + seconds);
+const hostedConfig = token => validateConfig({ provider: "herald", herald: { token, apiUrl: origin } });
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "herald-renewal-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, "herald", "config.json");
+}
+
+test("new tokens last 365 days while old 90-day signed tokens remain valid until their expiry", async () => {
+  const now = 1800000000;
+  assert.equal(TOKEN_TTL, 365 * DAY_SECONDS);
+  const old = await tokenExpiringIn(90 * DAY_SECONDS, now);
+  assert.equal(await verifyToken(old, secret, now), chatId);
+  assert.equal(await verifyToken(old, secret, now + 90 * DAY_SECONDS), null);
+  const fresh = await issueToken(chatId, secret, now);
+  assert.equal(connectionExpiry(fresh), now + TOKEN_TTL);
+  assert.match(expiryDescription(fresh, now), /365 days remaining/);
+  assert.match(expiryDescription(old, now + 89 * DAY_SECONDS), /1 day remaining.*renew soon/);
+  assert.match(expiryDescription(old, now + 90 * DAY_SECONDS), /Expired.*herald renew/);
+  assert.match(expiryDescription("invalid", now), /Unknown/);
+});
+
+test("server authenticates reminders, enforces the seven-day window and accepts only a fixed event", async () => {
+  const calls = [];
+  const fetcher = mockTelegram(calls);
+  const send = async (token, event = { type: "token.expiring" }) => handleRequest(
+    post("/notifications", event, { Authorization: "Bearer " + token }), env, fetcher);
+  assert.equal((await send(await issueToken(chatId, secret))).status, 400);
+  assert.equal((await send(await tokenExpiringIn(7 * DAY_SECONDS + 60))).status, 400);
+  assert.equal((await send(await tokenExpiringIn(0))).status, 401);
+  const near = await tokenExpiringIn(5 * DAY_SECONDS);
+  assert.equal((await send(near, { type: "token.expiring", chatId: 1 })).status, 400);
+  assert.equal((await send(near, { type: "token.expiring", exp: 1 })).status, 400);
+  assert.equal((await send(near, { type: "token.expiring", text: "spam" })).status, 400);
+  assert.equal(calls.length, 0);
+  const denied = { limit: async () => ({ success: false }) };
+  assert.equal((await handleRequest(post("/notifications", { type: "token.expiring" }, { Authorization: "Bearer " + near }),
+    { ...env, USER_RATE_LIMIT: denied }, fetcher)).status, 429);
+  assert.equal((await send(near)).status, 200);
+  assert.equal(calls[0].chat_id, chatId);
+  assert.match(calls[0].text, /expires in 5 days/);
+  assert.match(calls[0].text, /herald renew/);
+  assert.equal(calls[0].text.includes(near), false);
+});
+
+test("local warning is sent once per token even with simultaneous hooks, only after confirmed delivery", async t => {
+  const file = fixture(t);
+  const config = hostedConfig(await tokenExpiringIn(DAY_SECONDS));
+  const calls = [];
+  const request = async (url, options) => {
+    assert.deepEqual(JSON.parse(options.body), { type: "token.expiring" });
+    return handleRequest(new Request(url, options), env, mockTelegram(calls));
+  };
+  const fresh = hostedConfig(await issueToken(chatId, secret));
+  assert.equal(await warnIfExpiring(fresh, request, file), false);
+  const expired = hostedConfig(await tokenExpiringIn(-1));
+  assert.equal(await warnIfExpiring(expired, request, file), false);
+  assert.equal(await warnIfExpiring({ provider: "telegram", telegram: { token: "123:fake", chatId: "1" } }, request, file), false);
+  await assert.rejects(warnIfExpiring(config, async () => Response.json({ ok: false }, { status: 502 }), file));
+  assert.equal(calls.length, 0);
+  const results = await Promise.all([warnIfExpiring(config, request, file), warnIfExpiring(config, request, file)]);
+  assert.deepEqual(results.sort(), [false, true]);
+  assert.equal(await warnIfExpiring(config, request, file), false);
+  assert.equal(calls.length, 1);
+  const markerNames = readdirSync(join(file, "..", "expiry-warnings"));
+  assert.equal(markerNames.length, 1);
+  assert.match(markerNames[0], /^[a-f0-9]{64}\.sent$/);
+  assert.equal(readFileSync(join(file, "..", "expiry-warnings", markerNames[0]), "utf8"), "sent\n");
+  const newToken = hostedConfig(await tokenExpiringIn(2 * DAY_SECONDS));
+  assert.equal(await warnIfExpiring(newToken, request, file), true);
+  assert.equal(calls.length, 2);
+});
+
+test("completion warns even when terminal is focused; warning failure never blocks normal completion", async t => {
+  const file = fixture(t), calls = [], logs = [];
+  const event = { agent: "claude", type: "turn.completed", cwd: "/work/herald" };
+  const near = hostedConfig(await tokenExpiringIn(DAY_SECONDS));
+  const request = async (_url, options) => {
+    calls.push(JSON.parse(options.body));
+    return Response.json({ ok: true });
+  };
+  await deliverCompletion(near, event, request, async () => true, file);
+  assert.deepEqual(calls, [{ type: "token.expiring" }]);
+  await deliverCompletion(near, event, request, async () => true, file);
+  assert.equal(calls.length, 1);
+  const other = hostedConfig(await tokenExpiringIn(2 * DAY_SECONDS));
+  await deliverCompletion(other, event, async (_url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    return body.type === "token.expiring" ? Response.json({ ok: false }, { status: 502 }) : Response.json({ ok: true });
+  }, async () => false, file, message => logs.push(message));
+  assert.ok(calls.some(c => c.type === "turn.completed"));
+  assert.match(logs[0], /expiry reminder/);
+});
+
+test("renew validates the replacement with a test notification before saving and preserves the origin", async t => {
+  const file = fixture(t);
+  const before = hostedConfig(await tokenExpiringIn(-1));
+  saveConfig(before, file);
+  const fresh = await issueToken(chatId, secret);
+  await assert.rejects(renewHostedToken(before, before.herald.token, fetch, file), /current token/);
+  await assert.rejects(renewHostedToken(before, fresh, async () => Response.json({ ok: false }, { status: 401 }), file), HostedAuthError);
+  assert.deepEqual(loadConfig(file), before);
+  const calls = [];
+  const renewed = await renewHostedToken(before, fresh, async (url, options) => {
+    assert.equal(url, origin + "/notifications");
+    assert.deepEqual(JSON.parse(options.body), { type: "test" });
+    assert.equal(options.headers.Authorization, "Bearer " + fresh);
+    assert.deepEqual(loadConfig(file), before);
+    return handleRequest(new Request(url, options), env, mockTelegram(calls));
+  }, file);
+  assert.deepEqual(loadConfig(file), renewed);
+  assert.equal(renewed.herald.apiUrl, origin);
+  assert.equal(renewed.herald.token, fresh);
+  assert.equal(calls.length, 1);
+  await assert.rejects(renewHostedToken({ provider: "telegram" }, fresh, fetch, file), /only for Herald Bot/);
+});
+
+test("CLI status and doctor report expired connection without leaking the token, hooks or network requests", async t => {
+  const file = fixture(t);
+  const token = await tokenExpiringIn(-10);
+  saveConfig(hostedConfig(token), file);
+  const dir = join(file, "..", "..");
+  const env = { ...process.env, XDG_CONFIG_HOME: dir, CODEX_HOME: join(dir, "codex"), CLAUDE_CONFIG_DIR: join(dir, "claude"), CI: "true" };
+  for (const command of ["status", "doctor"]) {
+    const result = spawnSync(process.execPath, ["dist/cli.cjs", command], { env, encoding: "utf8" });
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /Connection token: Expired.*herald renew/);
+    assert.ok(!result.stdout.includes(token));
+  }
+  const result = spawnSync(process.execPath, ["dist/cli.cjs", "renew"], { env, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /interactive terminal/);
+  assert.equal(loadConfig(file).herald.token, token);
 });
