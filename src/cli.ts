@@ -6,9 +6,9 @@ import { configPath, loadConfig, saveConfig, validateConfig, isConnectionToken, 
 import { configureCodex, parseCodexEvent } from "./adapters/codex.js";
 import { configureClaude, parseClaudeEvent } from "./adapters/claude.js";
 import { notify, toNotification } from "./providers/notify.js";
-import { shouldSuppressCompletion } from "./attention.js";
+import { inspectAttention, shouldSuppressCompletion } from "./attention.js";
 import { DEFAULT_HERALD_API_URL, HERALD_BOT_URL } from "./providers/herald.js";
-import type { Agent, Config, IntegrationAction } from "./types.js";
+import type { Agent, Config, IntegrationAction, IntegrationStatus } from "./types.js";
 
 const program = new Command();
 const agents: Agent[] = ["codex", "claude"];
@@ -16,30 +16,51 @@ function isAgent(agent: string): agent is Agent { return agents.includes(agent a
 function commandFor(agent: Agent): string[] {
   return [process.execPath, realpathSync(process.argv[1]!), "notify", agent];
 }
-function integration(agent: Agent, action: IntegrationAction): boolean {
+function agentLabel(agent: Agent): string { return agent === "codex" ? "Codex" : "Claude Code"; }
+function integration(agent: Agent, action: IntegrationAction): IntegrationStatus {
   const fn = agent === "codex" ? configureCodex : configureClaude;
   const status = fn(action, commandFor(agent));
-  console.log(`${agent}: ${status}`);
-  if (status === "conflict") console.error("Existing Codex notify setting was not changed.");
-  return status !== "conflict";
+  const label = agentLabel(agent);
+  if (status === "conflict") {
+    console.error(`${label}: Cannot connect — existing notify setting was left unchanged.`);
+  } else if (status === "needs-review") {
+    console.error(`${label}: Existing Herald entry needs manual review; settings were left unchanged.`);
+  } else {
+    const message = status === "installed" ? "Connected"
+      : status === "removed" ? "Disconnected"
+      : status === "external" && action === "uninstall" ? "Not connected (existing notify preserved)"
+      : action === "uninstall" ? "Already disconnected" : "Not connected";
+    console.log(`${label}: ${message}`);
+  }
+  return status;
 }
 function selectAgents(agent: string): Agent[] {
   if (agent === "all") return agents;
   if (isAgent(agent)) return [agent];
   throw new Error("Unknown agent. Use codex, claude or all.");
 }
-function runIntegrations(agent: string, action: IntegrationAction): void {
+function runIntegrations(agent: string, action: IntegrationAction): { ok: boolean; removed: Agent[] } {
+  let ok = true;
+  const removed: Agent[] = [];
   for (const selected of selectAgents(agent)) {
-    try { if (!integration(selected, action)) process.exitCode = 1; }
-    catch { console.error(`${selected}: configuration could not be updated or read; existing settings were not intentionally replaced.`); process.exitCode = 1; }
+    try {
+      const status = integration(selected, action);
+      if (status === "conflict" || status === "needs-review") ok = false;
+      if (status === "removed") removed.push(selected);
+    } catch {
+      console.error(`${agentLabel(selected)}: Could not read or update configuration; check settings manually.`);
+      ok = false;
+    }
   }
+  if (!ok) process.exitCode = 1;
+  return { ok, removed };
 }
 function canceled<T>(value: T | symbol): value is symbol {
   if (p.isCancel(value)) { p.cancel("Setup cancelled."); return true; }
   return false;
 }
 
-program.name("herald").description("The voice of your agents.").version("0.2.3");
+program.name("herald").description("The voice of your agents.").version("0.2.4");
 program.command("init").description("Configure notifications and install agent integrations")
   .option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)")
   .action(async (options: { apiUrl?: string }) => {
@@ -81,12 +102,30 @@ program.command("install [agent]").description("Install integrations (codex, cla
   loadConfig();
   runIntegrations(agent, "install");
 });
-program.command("uninstall [agent]").description("Remove Herald integrations only").action((agent = "all") => runIntegrations(agent, "uninstall"));
+program.command("uninstall [agent]").description("Remove Herald integrations only").action((agent = "all") => {
+  const { ok, removed } = runIntegrations(agent, "uninstall");
+  if (!ok) console.error("Uninstall partially completed; see messages above.");
+  else if (removed.length) console.log(`Uninstall complete. Disconnected: ${removed.map(agentLabel).join(", ")}. Telegram configuration kept.`);
+  else console.log("Uninstall complete. No Herald integrations were connected. Telegram configuration kept.");
+});
 program.command("status").description("Show configuration location and integration status").action(() => {
   try { const config = loadConfig(); console.log(`Provider: ${config.provider === "herald" ? "Herald Bot" : "Custom Telegram Bot"} (configured)`); }
   catch { console.log("Provider: not configured or invalid"); }
   console.log("Config: " + configPath());
   runIntegrations("all", "status");
+});
+program.command("doctor").description("Diagnose local terminal focus and notification delivery (no message sent)").action(async () => {
+  const report = await inspectAttention();
+  console.log("OS: " + report.platform);
+  console.log("Screen: " + report.screen);
+  console.log("Foreground: " + report.foreground);
+  console.log("Originating terminal: " + report.terminal);
+  console.log("Adapter: " + report.adapter);
+  console.log("Detection: " + report.method);
+  console.log("Session: " + report.session);
+  console.log("Reason: " + report.reason);
+  console.log("Notification: " + (report.suppress ? "suppressed" : "would send"));
+  console.log("Local check only; no notification sent.");
 });
 program.command("test").description("Send a Telegram test message").action(async () => {
   await notify(loadConfig(), { type: "test" });

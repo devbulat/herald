@@ -26,7 +26,7 @@ test("Codex preserves TOML bytes and installs at root, idempotently", t => {
   assert.ok(installed.endsWith(original));
   assert.equal(configureCodex("install", command, file), "installed");
   assert.equal(readFileSync(file, "utf8"), installed);
-  assert.equal(configureCodex("uninstall", command, file), "missing");
+  assert.equal(configureCodex("uninstall", command, file), "removed");
   assert.equal(readFileSync(file, "utf8"), original);
 });
 test("Codex doesn't overwrite an existing notify", t => {
@@ -34,7 +34,7 @@ test("Codex doesn't overwrite an existing notify", t => {
   const original = 'notify = ["existing"]\n';
   writeFileSync(file, original);
   for (const action of ["install", "uninstall", "status"]) {
-    assert.equal(configureCodex(action, command, file), "conflict");
+    assert.equal(configureCodex(action, command, file), action === "install" ? "conflict" : "external");
     assert.equal(readFileSync(file, "utf8"), original);
   }
 });
@@ -56,7 +56,7 @@ test("Claude preserves existing configuration and hooks and only removes Herald"
   assert.equal(configureClaude("install", command, file), "installed");
   assert.equal(readFileSync(file, "utf8"), result);
   assert.equal(JSON.parse(result).hooks.Stop.length, 2);
-  assert.equal(configureClaude("uninstall", command, file), "missing");
+  assert.equal(configureClaude("uninstall", command, file), "removed");
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), original);
 });
 test("Claude missing or invalid config", t => {
@@ -105,13 +105,13 @@ test("CLI installs both integrations in an isolated environment", t => {
   const dir = fixture(t);
   const env = { ...process.env, XDG_CONFIG_HOME: dir, CODEX_HOME: join(dir, "codex"), CLAUDE_CONFIG_DIR: join(dir, "claude") };
   saveConfig(settings, join(dir, "herald", "config.json"));
-  const run = (...args) => spawnSync(process.execPath, ["dist/cli.js", ...args], { env, encoding: "utf8" });
+  const run = (...args) => spawnSync(process.execPath, ["dist/cli.cjs", ...args], { env, encoding: "utf8" });
   assert.equal(run("install", "all").status, 0);
   const status = run("status");
-  assert.match(status.stdout, /codex: installed/);
-  assert.match(status.stdout, /claude: installed/);
+  assert.match(status.stdout, /Codex: Connected/);
+  assert.match(status.stdout, /Claude Code: Connected/);
   assert.equal(run("uninstall", "all").status, 0);
-  assert.match(run("status").stdout, /codex: missing/);
+  assert.match(run("status").stdout, /Codex: Not connected/);
 });
 
 test("CLI sends explicit tests and headless completion events without GUI prerequisites", t => {
@@ -132,4 +132,58 @@ globalThis.fetch = async (url, options) => {
   assert.equal(requests.length, 2);
   assert.equal(requests[0].text, "Herald — test notification");
   assert.equal(requests[1].text, "✅ Codex — Turn completed\nProject: herald");
+});
+
+test("CLI status and uninstall ignore unrelated Codex notify and report actual removals", t => {
+  const dir = fixture(t);
+  const env = { ...process.env, XDG_CONFIG_HOME: dir, CODEX_HOME: join(dir, "codex"), CLAUDE_CONFIG_DIR: join(dir, "claude") };
+  saveConfig(settings, join(dir, "herald", "config.json"));
+  const original = 'notify = ["third-party-notifier"]\n';
+  // Seed a valid Codex config using an initial installation, then replace it with a foreign hook.
+  const run = (...args) => spawnSync(process.execPath, ["dist/cli.cjs", ...args], { env, encoding: "utf8" });
+  assert.equal(run("install", "codex").status, 0);
+  const codexFile = join(dir, "codex", "config.toml");
+  writeFileSync(codexFile, original);
+  assert.equal(run("install", "claude").status, 0);
+  const status = run("status");
+  assert.equal(status.status, 0);
+  assert.match(status.stdout, /Codex: Not connected/);
+  assert.match(status.stdout, /Claude Code: Connected/);
+  assert.equal(status.stderr, "");
+  const conflict = run("install", "codex");
+  assert.equal(conflict.status, 1);
+  assert.match(conflict.stderr, /existing notify setting was left unchanged/);
+  const removed = run("uninstall");
+  assert.equal(removed.status, 0);
+  assert.match(removed.stdout, /Codex: Not connected \(existing notify preserved\)/);
+  assert.match(removed.stdout, /Claude Code: Disconnected/);
+  assert.match(removed.stdout, /Uninstall complete. Disconnected: Claude Code/);
+  assert.equal(removed.stderr, "");
+  assert.equal(readFileSync(codexFile, "utf8"), original);
+  assert.deepEqual(loadConfig(join(dir, "herald", "config.json")), settings);
+  const again = run("uninstall");
+  assert.equal(again.status, 0);
+  assert.match(again.stdout, /No Herald integrations were connected/);
+});
+
+test("Modified managed Codex entries require review and stay untouched", t => {
+  const file = join(fixture(t), "config.toml");
+  const original = '# Herald managed notification\nnotify = ["modified"]\n';
+  writeFileSync(file, original);
+  for (const action of ["install", "status", "uninstall"]) {
+    assert.equal(configureCodex(action, command, file), "needs-review");
+    assert.equal(readFileSync(file, "utf8"), original);
+  }
+});
+
+test("Doctor reports the actual local delivery policy without credentials or network access", t => {
+  const dir = fixture(t);
+  saveConfig(settings, join(dir, "herald", "config.json"));
+  const env = { ...process.env, XDG_CONFIG_HOME: dir, CI: "true" };
+  const result = spawnSync(process.execPath, ["dist/cli.cjs", "doctor"], { env, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Notification: would send/);
+  assert.match(result.stdout, /Remote, multiplexed or CI session/);
+  assert.match(result.stdout, /Local check only; no notification sent/);
+  assert.doesNotMatch(result.stdout, /fake_token/);
 });

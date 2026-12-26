@@ -51,7 +51,7 @@ export function configureClaude(action: IntegrationAction, command: string[], fi
     if (Object.keys(hooks).length) settings.hooks = hooks;
     else delete settings.hooks;
     writeAtomic(file, JSON.stringify(settings, null, 2) + "\n");
-    return "missing";
+    return "removed";
   }
   return installed ? "installed" : "missing";
 }

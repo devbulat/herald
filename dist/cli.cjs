@@ -6223,16 +6223,15 @@ function configureCodex(action, command, file = codexPath()) {
   const parsed = import_toml.default.parse(text);
   const expected = block(command);
   const isOurs = JSON.stringify(parsed.notify) === JSON.stringify(command) && text.startsWith(expected);
-  const status = isOurs ? "installed" : parsed.notify !== void 0 ? "conflict" : "missing";
+  const status = isOurs ? "installed" : text.includes(marker) ? "needs-review" : parsed.notify !== void 0 ? action === "install" ? "conflict" : "external" : "missing";
   if (action === "status") return status;
   if (action === "install" && status === "missing") {
-    if (text.includes(marker)) throw new Error("Stale Herald marker in Codex config; review manually.");
     writeAtomic(file, expected + text);
     return "installed";
   }
   if (action === "uninstall" && isOurs) {
     writeAtomic(file, text.slice(expected.length));
-    return "missing";
+    return "removed";
   }
   return status;
 }
@@ -6289,7 +6288,7 @@ function configureClaude(action, command, file = claudePath()) {
     if (Object.keys(hooks).length) settings.hooks = hooks;
     else delete settings.hooks;
     writeAtomic(file, JSON.stringify(settings, null, 2) + "\n");
-    return "missing";
+    return "removed";
   }
   return installed ? "installed" : "missing";
 }
@@ -6365,6 +6364,91 @@ async function notify(config, event, request = fetch) {
 var import_node_child_process = require("node:child_process");
 var import_node_util2 = require("node:util");
 var import_node_path6 = require("node:path");
+
+// src/attention/terminals.ts
+function normalizeTty(value) {
+  if (typeof value !== "string") return void 0;
+  const tty = value.trim().replace(/^\/dev\//, "");
+  if (/^s\d+$/.test(tty)) return "tty" + tty;
+  return /^(?:ttys?\w+|pts\/\d+|pty\w+)$/.test(tty) ? tty : void 0;
+}
+var appleAdapters = {
+  "com.mitchellh.ghostty": { name: "Ghostty", query: "tty of focused terminal of selected tab of front window" },
+  "com.apple.Terminal": { name: "Terminal.app", query: "tty of selected tab of front window" },
+  "com.googlecode.iterm2": { name: "iTerm2", query: "tty of current session of current window" }
+};
+function appleAdapter(terminal) {
+  const entry = appleAdapters[terminal];
+  if (!entry) return void 0;
+  return {
+    name: entry.name,
+    async isFocused(context, run) {
+      const tty = normalizeTty(await run("/usr/bin/osascript", [
+        "-e",
+        `tell application id "${terminal}" to get ${entry.query}`
+      ]));
+      return tty === void 0 ? void 0 : tty === context.tty;
+    }
+  };
+}
+function numericId(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function numericEnv(value) {
+  if (!value || !/^\d+$/.test(value)) return void 0;
+  const id = Number(value);
+  return numericId(id) ? id : void 0;
+}
+var wezterm = {
+  name: "WezTerm",
+  async isFocused(context, run) {
+    const pane = numericEnv(context.env.WEZTERM_PANE);
+    if (pane === void 0 || !context.env.WEZTERM_UNIX_SOCKET?.startsWith("/")) return void 0;
+    const binary = context.platform === "darwin" && context.command.endsWith("/wezterm-gui") ? context.command.replace(/\/wezterm-gui$/, "/wezterm") : "wezterm";
+    const clients = JSON.parse(await run(binary, ["cli", "list-clients", "--format", "json"]) ?? "null");
+    if (!Array.isArray(clients) || clients.length !== 1 || !numericId(clients[0]?.focused_pane_id)) return void 0;
+    const panes = JSON.parse(await run(binary, ["cli", "list", "--format", "json"]) ?? "null");
+    if (!Array.isArray(panes)) return void 0;
+    const origin = panes.filter((p2) => p2?.pane_id === pane && normalizeTty(p2.tty_name) === context.tty);
+    if (origin.length !== 1 || !panes.some((p2) => p2?.pane_id === clients[0].focused_pane_id)) return void 0;
+    return clients[0].focused_pane_id === pane;
+  }
+};
+var kitty = {
+  name: "Kitty",
+  async isFocused(context, run) {
+    const id = numericEnv(context.env.KITTY_WINDOW_ID);
+    const socket = context.env.KITTY_LISTEN_ON;
+    if (id === void 0 || !socket || !/^unix:(?:\/|@).+/.test(socket)) return void 0;
+    const binary = context.platform === "darwin" && context.command.endsWith("/kitty") ? context.command : "kitty";
+    const windows = JSON.parse(await run(binary, ["@", "--to", socket, "ls"]) ?? "null");
+    if (!Array.isArray(windows)) return void 0;
+    const all = [];
+    for (const os of windows) {
+      if (!Array.isArray(os?.tabs)) return void 0;
+      for (const tab of os.tabs) {
+        if (!Array.isArray(tab?.windows)) return void 0;
+        for (const win of tab.windows) all.push({ os, tab, win });
+      }
+    }
+    const origin = all.filter(({ win }) => win?.id === id && context.lineagePids.includes(win.pid));
+    if (origin.length !== 1) return void 0;
+    const focused = all.filter(({ os, tab, win }) => os.is_focused === true && tab.is_focused === true && win?.is_focused === true);
+    if (focused.length !== 1) return void 0;
+    return focused[0].win.id === id;
+  }
+};
+function terminalAdapter(context) {
+  if (context.platform === "darwin") {
+    const apple = appleAdapter(context.terminal);
+    if (apple) return apple;
+  }
+  if (["com.github.wez.wezterm", "wezterm", "wezterm-gui"].includes(context.terminal)) return wezterm;
+  if (["net.kovidgoyal.kitty", "kitty"].includes(context.terminal)) return kitty;
+  return void 0;
+}
+
+// src/attention.ts
 var exec = (0, import_node_util2.promisify)(import_node_child_process.execFile);
 var runLocal = async (command, args) => {
   try {
@@ -6441,7 +6525,7 @@ function parseProcesses(output) {
     result.set(Number(pid), {
       pid: Number(pid),
       parent: Number(parent),
-      tty: terminal && /^(?:tty|pts\/|pty|s\d+$)/.test(terminal) ? terminal : void 0,
+      tty: normalizeTty(terminal),
       command
     });
   }
@@ -6486,13 +6570,18 @@ function isOnlyLocalTerminal(pid, terminalPid, processes) {
 }
 async function macFocus(run, context) {
   const raw = await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", macProbe]);
-  if (!raw) return void 0;
+  const unknown = { screen: "unknown", reason: "macOS session/display probe unavailable" };
+  if (!raw) return unknown;
   try {
     const data = JSON.parse(raw);
-    if (data.available !== true || data.onConsole !== true || data.loginDone !== true || data.locked !== false || data.displayAsleep !== false || context.uid === void 0 || data.uid !== context.uid || !positivePid(data.pid) || !macTerminals.has(data.bundle)) return void 0;
-    return data.pid;
+    if (data.available !== true || data.onConsole !== true || data.loginDone !== true || context.uid === void 0 || data.uid !== context.uid) return unknown;
+    if (data.locked === true) return { screen: "locked", reason: "Screen locked" };
+    if (data.displayAsleep === true) return { screen: "asleep", reason: "Display asleep" };
+    if (data.locked !== false || data.displayAsleep !== false) return unknown;
+    if (!positivePid(data.pid) || typeof data.bundle !== "string") return { screen: "unlocked and awake", reason: "Foreground app unavailable" };
+    return { screen: "unlocked and awake", pid: data.pid, bundle: data.bundle, reason: "" };
   } catch {
-    return void 0;
+    return unknown;
   }
 }
 function properties(text) {
@@ -6502,37 +6591,113 @@ function properties(text) {
   }));
 }
 async function linuxFocus(run, context) {
-  if (!/^(?:unix)?:\d+(?:\.\d+)?$/.test(context.env.DISPLAY ?? "") || context.env.WAYLAND_DISPLAY || context.env.XDG_SESSION_TYPE && context.env.XDG_SESSION_TYPE !== "x11") return void 0;
+  const unknown = { screen: "unknown", reason: "X11 session/display probe unavailable" };
+  if (context.env.WAYLAND_DISPLAY || context.env.XDG_SESSION_TYPE === "wayland")
+    return { screen: "unknown", reason: "Wayland focus detection is unavailable" };
+  if (!/^(?:unix)?:\d+(?:\.\d+)?$/.test(context.env.DISPLAY ?? "") || context.env.XDG_SESSION_TYPE && context.env.XDG_SESSION_TYPE !== "x11") return unknown;
   const session = context.env.XDG_SESSION_ID;
-  if (session && !/^[a-zA-Z0-9_-]+$/.test(session)) return void 0;
+  if (session && !/^[a-zA-Z0-9_-]+$/.test(session)) return unknown;
   const [raw, window, display] = await Promise.all([
     run("loginctl", ["show-session", session || "self", "-p", "Active", "-p", "Remote", "-p", "Type", "-p", "LockedHint"]),
     run("xprop", ["-root", "_NET_ACTIVE_WINDOW"]),
     run("xset", ["q"])
   ]);
-  if (!raw || !window || !display) return void 0;
+  if (!raw) return unknown;
   const info = properties(raw);
-  if (info.Active !== "yes" || info.Remote !== "no" || info.Type !== "x11" || info.LockedHint !== "no" || !/Monitor is On\b/i.test(display)) return void 0;
-  const id = /_NET_ACTIVE_WINDOW[^\n]*window id # (0x[\da-f]+)/i.exec(window)?.[1];
-  if (!id || /^0x0+$/i.test(id)) return void 0;
+  if (info.LockedHint === "yes") return { screen: "locked", reason: "Screen locked" };
+  if (info.Active !== "yes" || info.Remote !== "no" || info.Type !== "x11" || info.LockedHint !== "no") return unknown;
+  if (/Monitor is (?:Off|Standby|Suspend)\b/i.test(display ?? "")) return { screen: "asleep", reason: "Display asleep" };
+  if (!/Monitor is On\b/i.test(display ?? "")) return unknown;
+  const noWindow = { screen: "unlocked and awake", reason: "Foreground window unavailable" };
+  const id = /_NET_ACTIVE_WINDOW[^\n]*window id # (0x[\da-f]+)/i.exec(window ?? "")?.[1];
+  if (!id || /^0x0+$/i.test(id)) return noWindow;
   const owner = await run("xprop", ["-id", id, "_NET_WM_PID"]);
   const pid = Number(/_NET_WM_PID\(CARDINAL\)\s*=\s*(\d+)\s*$/.exec(owner ?? "")?.[1]);
-  return positivePid(pid) ? pid : void 0;
+  return positivePid(pid) ? { screen: "unlocked and awake", pid, reason: "" } : noWindow;
 }
-async function shouldSuppressCompletion(context = { platform: process.platform, env: process.env, pid: process.pid, uid: process.getuid?.() }, run = runLocal) {
-  if (context.env.SSH_CONNECTION || context.env.SSH_CLIENT || context.env.SSH_TTY || context.env.TMUX || context.env.STY || context.env.CI) return false;
+function defaultContext() {
+  return { platform: process.platform, env: process.env, pid: process.pid, uid: process.getuid?.() };
+}
+async function inspectAttention(context = defaultContext(), run = runLocal) {
+  const report = {
+    platform: context.platform,
+    screen: "unknown",
+    foreground: "unknown",
+    terminal: "unknown",
+    adapter: "none",
+    method: "none",
+    session: "unknown",
+    suppress: false,
+    reason: ""
+  };
+  const finish = (reason) => ({ ...report, reason });
+  if (context.env.SSH_CONNECTION || context.env.SSH_CLIENT || context.env.SSH_TTY || context.env.TMUX || context.env.STY || context.env.CI) return finish("Remote, multiplexed or CI session");
+  const focus = context.platform === "darwin" ? macFocus : context.platform === "linux" ? linuxFocus : void 0;
+  if (!focus) return finish("Unsupported operating system");
   try {
-    const activePid = context.platform === "darwin" ? await macFocus(run, context) : context.platform === "linux" ? await linuxFocus(run, context) : void 0;
-    if (activePid === void 0) return false;
+    const active = await focus(run, context);
+    report.screen = active.screen;
+    report.foreground = active.bundle ?? "unknown";
+    if (active.pid === void 0) return finish(active.reason);
     const raw = await run(context.platform === "darwin" ? "/bin/ps" : "ps", ["-axo", "pid=,ppid=,tty=,comm="]);
-    if (!raw) return false;
+    if (!raw) return finish("Process tree unavailable");
     const processes = parseProcesses(raw);
-    const owner = processes.get(activePid);
-    if (!owner || context.platform === "linux" && !linuxTerminals.has((0, import_node_path6.basename)(owner.command))) return false;
-    return isOnlyLocalTerminal(context.pid, activePid, processes);
+    const owner = processes.get(active.pid);
+    if (!owner) return finish("Foreground process unavailable");
+    const terminal = active.bundle ?? (0, import_node_path6.basename)(owner.command);
+    report.foreground = terminal;
+    if (!(context.platform === "darwin" ? macTerminals : linuxTerminals).has(terminal))
+      return finish("Foreground app is not a recognized terminal");
+    const lineage = ancestors(context.pid, processes);
+    if (!lineage.some((item) => item.pid === active.pid)) {
+      report.session = "not focused";
+      return finish("Foreground terminal is not the originating terminal process");
+    }
+    report.terminal = terminal;
+    const tty = lineage.find((item) => item.tty)?.tty;
+    if (!tty) return finish("Originating TTY unavailable");
+    const terminalContext = {
+      platform: context.platform,
+      env: context.env,
+      terminal,
+      command: owner.command,
+      tty,
+      lineagePids: lineage.map((item) => item.pid)
+    };
+    const adapter = terminalAdapter(terminalContext);
+    let focused;
+    if (adapter) {
+      report.adapter = adapter.name;
+      try {
+        focused = await adapter.isFocused(terminalContext, run);
+      } catch {
+      }
+    }
+    if (focused !== void 0) {
+      report.method = "adapter";
+      report.session = focused ? "focused" : "not focused";
+      if (!focused) return finish("Another terminal tab or pane is focused");
+    } else {
+      report.method = "fallback";
+      if (!isOnlyLocalTerminal(context.pid, active.pid, processes))
+        return finish(adapter ? "Adapter unavailable; fallback cannot identify a single originating TTY" : "Fallback cannot identify a single originating TTY");
+      report.session = "focused";
+    }
+    const current = await focus(run, context);
+    report.screen = current.screen;
+    if (current.pid !== active.pid || current.bundle !== active.bundle) {
+      report.session = "unknown";
+      report.foreground = current.bundle ?? "unknown";
+      return finish("Screen or foreground app changed during detection");
+    }
+    report.suppress = true;
+    return finish(report.method === "adapter" ? "Originating tab/pane is focused" : adapter ? "Adapter unavailable; fallback confirmed a single focused terminal TTY" : "Fallback confirmed a single focused terminal TTY");
   } catch {
-    return false;
+    return finish("Attention detection failed; sending safely");
   }
+}
+async function shouldSuppressCompletion(context = defaultContext(), run = runLocal) {
+  return (await inspectAttention(context, run)).suppress;
 }
 
 // src/cli.ts
@@ -6544,12 +6709,22 @@ function isAgent(agent) {
 function commandFor(agent) {
   return [process.execPath, (0, import_node_fs2.realpathSync)(process.argv[1]), "notify", agent];
 }
+function agentLabel(agent) {
+  return agent === "codex" ? "Codex" : "Claude Code";
+}
 function integration(agent, action) {
   const fn = agent === "codex" ? configureCodex : configureClaude;
   const status = fn(action, commandFor(agent));
-  console.log(`${agent}: ${status}`);
-  if (status === "conflict") console.error("Existing Codex notify setting was not changed.");
-  return status !== "conflict";
+  const label = agentLabel(agent);
+  if (status === "conflict") {
+    console.error(`${label}: Cannot connect \u2014 existing notify setting was left unchanged.`);
+  } else if (status === "needs-review") {
+    console.error(`${label}: Existing Herald entry needs manual review; settings were left unchanged.`);
+  } else {
+    const message = status === "installed" ? "Connected" : status === "removed" ? "Disconnected" : status === "external" && action === "uninstall" ? "Not connected (existing notify preserved)" : action === "uninstall" ? "Already disconnected" : "Not connected";
+    console.log(`${label}: ${message}`);
+  }
+  return status;
 }
 function selectAgents(agent) {
   if (agent === "all") return agents;
@@ -6557,14 +6732,20 @@ function selectAgents(agent) {
   throw new Error("Unknown agent. Use codex, claude or all.");
 }
 function runIntegrations(agent, action) {
+  let ok = true;
+  const removed = [];
   for (const selected of selectAgents(agent)) {
     try {
-      if (!integration(selected, action)) process.exitCode = 1;
+      const status = integration(selected, action);
+      if (status === "conflict" || status === "needs-review") ok = false;
+      if (status === "removed") removed.push(selected);
     } catch {
-      console.error(`${selected}: configuration could not be updated or read; existing settings were not intentionally replaced.`);
-      process.exitCode = 1;
+      console.error(`${agentLabel(selected)}: Could not read or update configuration; check settings manually.`);
+      ok = false;
     }
   }
+  if (!ok) process.exitCode = 1;
+  return { ok, removed };
 }
 function canceled(value) {
   if (pD(value)) {
@@ -6573,7 +6754,7 @@ function canceled(value) {
   }
   return false;
 }
-program2.name("herald").description("The voice of your agents.").version("0.2.3");
+program2.name("herald").description("The voice of your agents.").version("0.2.4");
 program2.command("init").description("Configure notifications and install agent integrations").option("--api-url <url>", "Herald HTTPS server origin (for self-hosted deployments)").action(async (options) => {
   if (!process.stdin.isTTY) throw new Error("herald init requires an interactive terminal.");
   Ie("Herald");
@@ -6613,7 +6794,12 @@ program2.command("install [agent]").description("Install integrations (codex, cl
   loadConfig();
   runIntegrations(agent, "install");
 });
-program2.command("uninstall [agent]").description("Remove Herald integrations only").action((agent = "all") => runIntegrations(agent, "uninstall"));
+program2.command("uninstall [agent]").description("Remove Herald integrations only").action((agent = "all") => {
+  const { ok, removed } = runIntegrations(agent, "uninstall");
+  if (!ok) console.error("Uninstall partially completed; see messages above.");
+  else if (removed.length) console.log(`Uninstall complete. Disconnected: ${removed.map(agentLabel).join(", ")}. Telegram configuration kept.`);
+  else console.log("Uninstall complete. No Herald integrations were connected. Telegram configuration kept.");
+});
 program2.command("status").description("Show configuration location and integration status").action(() => {
   try {
     const config = loadConfig();
@@ -6623,6 +6809,19 @@ program2.command("status").description("Show configuration location and integrat
   }
   console.log("Config: " + configPath());
   runIntegrations("all", "status");
+});
+program2.command("doctor").description("Diagnose local terminal focus and notification delivery (no message sent)").action(async () => {
+  const report = await inspectAttention();
+  console.log("OS: " + report.platform);
+  console.log("Screen: " + report.screen);
+  console.log("Foreground: " + report.foreground);
+  console.log("Originating terminal: " + report.terminal);
+  console.log("Adapter: " + report.adapter);
+  console.log("Detection: " + report.method);
+  console.log("Session: " + report.session);
+  console.log("Reason: " + report.reason);
+  console.log("Notification: " + (report.suppress ? "suppressed" : "would send"));
+  console.log("Local check only; no notification sent.");
 });
 program2.command("test").description("Send a Telegram test message").action(async () => {
   await notify(loadConfig(), { type: "test" });

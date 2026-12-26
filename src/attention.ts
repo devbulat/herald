@@ -3,8 +3,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { basename } from "node:path";
 
-type Runner = (command: string, args: string[]) => Promise<string | undefined>;
-type Context = { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; pid: number; uid?: number };
+import { normalizeTty, terminalAdapter, type Runner, type TerminalContext } from "./attention/terminals.js";
+export type Context = { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; pid: number; uid?: number };
 type ProcessInfo = { pid: number; parent: number; tty?: string; command: string };
 const exec = promisify(execFile);
 const runLocal: Runner = async (command, args) => {
@@ -65,7 +65,7 @@ function parseProcesses(output: string): Map<number, ProcessInfo> {
     if (!match) continue;
     const [, pid, parent, terminal, command] = match;
     result.set(Number(pid), { pid: Number(pid), parent: Number(parent),
-      tty: terminal && /^(?:tty|pts\/|pty|s\d+$)/.test(terminal) ? terminal : undefined,
+      tty: normalizeTty(terminal),
       command: command! });
   }
   return result;
@@ -111,59 +111,136 @@ function isOnlyLocalTerminal(pid: number, terminalPid: number, processes: Map<nu
   return terminals.size === 1 && terminals.has(tty);
 }
 
-async function macFocus(run: Runner, context: Context): Promise<number | undefined> {
+export type AttentionReport = {
+  platform: NodeJS.Platform;
+  screen: string;
+  foreground: string;
+  terminal: string;
+  adapter: string;
+  method: "none" | "adapter" | "fallback";
+  session: "focused" | "not focused" | "unknown";
+  suppress: boolean;
+  reason: string;
+};
+type Focus = { pid?: number; bundle?: string; screen: string; reason: string };
+
+async function macFocus(run: Runner, context: Context): Promise<Focus> {
   const raw = await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", macProbe]);
-  if (!raw) return undefined;
+  const unknown = { screen: "unknown", reason: "macOS session/display probe unavailable" };
+  if (!raw) return unknown;
   try {
     const data = JSON.parse(raw);
     if (data.available !== true || data.onConsole !== true || data.loginDone !== true ||
-        data.locked !== false || data.displayAsleep !== false || context.uid === undefined ||
-        data.uid !== context.uid || !positivePid(data.pid) || !macTerminals.has(data.bundle)) return undefined;
-    return data.pid;
-  } catch { return undefined; }
+        context.uid === undefined || data.uid !== context.uid) return unknown;
+    if (data.locked === true) return { screen: "locked", reason: "Screen locked" };
+    if (data.displayAsleep === true) return { screen: "asleep", reason: "Display asleep" };
+    if (data.locked !== false || data.displayAsleep !== false) return unknown;
+    if (!positivePid(data.pid) || typeof data.bundle !== "string") return { screen: "unlocked and awake", reason: "Foreground app unavailable" };
+    return { screen: "unlocked and awake", pid: data.pid, bundle: data.bundle, reason: "" };
+  } catch { return unknown; }
 }
 function properties(text: string): Record<string, string> {
   return Object.fromEntries(text.split("\n").filter(line => line.includes("=")).map(line => {
     const at = line.indexOf("="); return [line.slice(0, at), line.slice(at + 1)];
   }));
 }
-async function linuxFocus(run: Runner, context: Context): Promise<number | undefined> {
-  if (!/^(?:unix)?:\d+(?:\.\d+)?$/.test(context.env.DISPLAY ?? "") || context.env.WAYLAND_DISPLAY ||
-      (context.env.XDG_SESSION_TYPE && context.env.XDG_SESSION_TYPE !== "x11")) return undefined;
+async function linuxFocus(run: Runner, context: Context): Promise<Focus> {
+  const unknown = { screen: "unknown", reason: "X11 session/display probe unavailable" };
+  if (context.env.WAYLAND_DISPLAY || context.env.XDG_SESSION_TYPE === "wayland")
+    return { screen: "unknown", reason: "Wayland focus detection is unavailable" };
+  if (!/^(?:unix)?:\d+(?:\.\d+)?$/.test(context.env.DISPLAY ?? "") ||
+      (context.env.XDG_SESSION_TYPE && context.env.XDG_SESSION_TYPE !== "x11")) return unknown;
   const session = context.env.XDG_SESSION_ID;
-  if (session && !/^[a-zA-Z0-9_-]+$/.test(session)) return undefined;
+  if (session && !/^[a-zA-Z0-9_-]+$/.test(session)) return unknown;
   const [raw, window, display] = await Promise.all([
     run("loginctl", ["show-session", session || "self", "-p", "Active", "-p", "Remote", "-p", "Type", "-p", "LockedHint"]),
     run("xprop", ["-root", "_NET_ACTIVE_WINDOW"]),
     run("xset", ["q"]),
   ]);
-  if (!raw || !window || !display) return undefined;
+  if (!raw) return unknown;
   const info = properties(raw);
-  if (info.Active !== "yes" || info.Remote !== "no" || info.Type !== "x11" || info.LockedHint !== "no" ||
-      !/Monitor is On\b/i.test(display)) return undefined;
-  const id = /_NET_ACTIVE_WINDOW[^\n]*window id # (0x[\da-f]+)/i.exec(window)?.[1];
-  if (!id || /^0x0+$/i.test(id)) return undefined;
+  if (info.LockedHint === "yes") return { screen: "locked", reason: "Screen locked" };
+  if (info.Active !== "yes" || info.Remote !== "no" || info.Type !== "x11" || info.LockedHint !== "no") return unknown;
+  if (/Monitor is (?:Off|Standby|Suspend)\b/i.test(display ?? "")) return { screen: "asleep", reason: "Display asleep" };
+  if (!/Monitor is On\b/i.test(display ?? "")) return unknown;
+  const noWindow = { screen: "unlocked and awake", reason: "Foreground window unavailable" };
+  const id = /_NET_ACTIVE_WINDOW[^\n]*window id # (0x[\da-f]+)/i.exec(window ?? "")?.[1];
+  if (!id || /^0x0+$/i.test(id)) return noWindow;
   const owner = await run("xprop", ["-id", id, "_NET_WM_PID"]);
   const pid = Number(/_NET_WM_PID\(CARDINAL\)\s*=\s*(\d+)\s*$/.exec(owner ?? "")?.[1]);
-  return positivePid(pid) ? pid : undefined;
+  return positivePid(pid) ? { screen: "unlocked and awake", pid, reason: "" } : noWindow;
 }
 
-export async function shouldSuppressCompletion(
-  context: Context = { platform: process.platform, env: process.env, pid: process.pid, uid: process.getuid?.() },
-  run: Runner = runLocal,
-): Promise<boolean> {
+function defaultContext(): Context {
+  return { platform: process.platform, env: process.env, pid: process.pid, uid: process.getuid?.() };
+}
+
+export async function inspectAttention(context: Context = defaultContext(), run: Runner = runLocal): Promise<AttentionReport> {
+  const report: AttentionReport = {
+    platform: context.platform, screen: "unknown", foreground: "unknown", terminal: "unknown",
+    adapter: "none", method: "none", session: "unknown", suppress: false, reason: "",
+  };
+  const finish = (reason: string) => ({ ...report, reason });
   // Remote shells, multiplexers and background/non-GUI sessions always notify.
   if (context.env.SSH_CONNECTION || context.env.SSH_CLIENT || context.env.SSH_TTY ||
-      context.env.TMUX || context.env.STY || context.env.CI) return false;
+      context.env.TMUX || context.env.STY || context.env.CI) return finish("Remote, multiplexed or CI session");
+  const focus = context.platform === "darwin" ? macFocus : context.platform === "linux" ? linuxFocus : undefined;
+  if (!focus) return finish("Unsupported operating system");
   try {
-    const activePid = context.platform === "darwin" ? await macFocus(run, context)
-      : context.platform === "linux" ? await linuxFocus(run, context) : undefined;
-    if (activePid === undefined) return false;
+    const active = await focus(run, context);
+    report.screen = active.screen;
+    report.foreground = active.bundle ?? "unknown";
+    if (active.pid === undefined) return finish(active.reason);
     const raw = await run(context.platform === "darwin" ? "/bin/ps" : "ps", ["-axo", "pid=,ppid=,tty=,comm="]);
-    if (!raw) return false;
+    if (!raw) return finish("Process tree unavailable");
     const processes = parseProcesses(raw);
-    const owner = processes.get(activePid);
-    if (!owner || (context.platform === "linux" && !linuxTerminals.has(basename(owner.command)))) return false;
-    return isOnlyLocalTerminal(context.pid, activePid, processes);
-  } catch { return false; }
+    const owner = processes.get(active.pid);
+    if (!owner) return finish("Foreground process unavailable");
+    const terminal = active.bundle ?? basename(owner.command);
+    report.foreground = terminal;
+    if (!(context.platform === "darwin" ? macTerminals : linuxTerminals).has(terminal))
+      return finish("Foreground app is not a recognized terminal");
+    const lineage = ancestors(context.pid, processes);
+    if (!lineage.some(item => item.pid === active.pid)) {
+      report.session = "not focused";
+      return finish("Foreground terminal is not the originating terminal process");
+    }
+    report.terminal = terminal;
+    const tty = lineage.find(item => item.tty)?.tty;
+    if (!tty) return finish("Originating TTY unavailable");
+    const terminalContext: TerminalContext = { platform: context.platform, env: context.env, terminal,
+      command: owner.command, tty, lineagePids: lineage.map(item => item.pid) };
+    const adapter = terminalAdapter(terminalContext);
+    let focused: boolean | undefined;
+    if (adapter) {
+      report.adapter = adapter.name;
+      try { focused = await adapter.isFocused(terminalContext, run); } catch { /* fallback below */ }
+    }
+    if (focused !== undefined) {
+      report.method = "adapter";
+      report.session = focused ? "focused" : "not focused";
+      if (!focused) return finish("Another terminal tab or pane is focused");
+    } else {
+      report.method = "fallback";
+      if (!isOnlyLocalTerminal(context.pid, active.pid, processes))
+        return finish(adapter ? "Adapter unavailable; fallback cannot identify a single originating TTY" : "Fallback cannot identify a single originating TTY");
+      report.session = "focused";
+    }
+    // Recheck screen and foreground after potentially slow adapter queries.
+    // Never suppress from stale focus information if the user switched apps.
+    const current = await focus(run, context);
+    report.screen = current.screen;
+    if (current.pid !== active.pid || current.bundle !== active.bundle) {
+      report.session = "unknown";
+      report.foreground = current.bundle ?? "unknown";
+      return finish("Screen or foreground app changed during detection");
+    }
+    report.suppress = true;
+    return finish(report.method === "adapter" ? "Originating tab/pane is focused" :
+      adapter ? "Adapter unavailable; fallback confirmed a single focused terminal TTY" : "Fallback confirmed a single focused terminal TTY");
+  } catch { return finish("Attention detection failed; sending safely"); }
+}
+
+export async function shouldSuppressCompletion(context: Context = defaultContext(), run: Runner = runLocal): Promise<boolean> {
+  return (await inspectAttention(context, run)).suppress;
 }

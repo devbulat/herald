@@ -32,7 +32,7 @@ herald init
 
 The repository includes a bundled JavaScript CLI in `dist/cli.cjs`, so direct Git installation does not need TypeScript or a build step. When changing the source, run `npm run compile` and commit the updated `dist/cli.cjs` file together with it.
 
-Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.3.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
+Or build and install the package locally with `npm run compile && npm pack` and `npm install -g ./herald-agent-notify-0.2.4.tgz`. The npm package has not been published. The intended package name is herald-agent-notify; the CLI command is herald.
 
 ## Telegram setup
 
@@ -71,26 +71,41 @@ Choose **Custom Telegram Bot** in `herald init`.
 | `herald init` | Configure Telegram interactively and install integrations |
 | `herald install [codex\|claude\|all]` | Install integrations (default: all) |
 | `herald uninstall [codex\|claude\|all]` | Remove Herald's integrations, preserve Telegram config |
-| `herald status` | Show local configuration and integration status |
+| `herald status` | Show local configuration and which agents are connected to Herald |
+| `herald doctor` | Explain terminal focus detection and whether completion would notify (local only) |
 | `herald test` | Send a test message |
 
 ## Smart delivery by default
 
-Herald keeps the existing completion hooks, but skips a completion notification when it can identify the originating terminal as the active app/window, with an unlocked, awake display and just one associated terminal TTY. The focus check is local and never sends process or window information anywhere.
+Herald keeps the existing completion hooks. It skips a completion notification only if the screen is awake and unlocked, the originating terminal is in the foreground, and the originating tab/pane can be identified as focused. No additional Herald settings are required. All focus checks run locally.
 
-- macOS: best-effort console session, display and frontmost terminal app checks using built-in system tools; no additional installation or Accessibility permission.
+| Terminal | macOS | Linux (X11) |
+| --- | --- | --- |
+| Ghostty | AppleScript (1.4.0+) | Generic fallback |
+| Terminal.app | AppleScript | — |
+| iTerm2 | AppleScript | — |
+| WezTerm | CLI (local GUI socket) | CLI (local GUI socket) |
+| Kitty | Existing local remote-control socket | Existing local remote-control socket |
+| Alacritty, Warp, GNOME Terminal, Konsole and other recognized terminals | Generic fallback where available | Generic fallback where available |
+
+The terminal-specific adapters can distinguish tabs and split panes. If a probe fails, is unsupported, or cannot determine the focused session, Herald falls back to OS foreground and process-tree checks: it suppresses only when the originating TTY is the sole identifiable TTY associated with the active terminal. If an adapter positively identifies a different focused pane, Herald always sends.
+
+- macOS: built-in system tools; the AppleScript adapters may request macOS Automation permission. If permission is denied or the installed terminal version lacks the API, the generic fallback still runs. Accessibility permission is not required.
 - Linux: X11 desktops with systemd-logind, `xprop` and `xset`. Wayland, unsupported desktops, missing tools and uncertain state fall back to sending notifications.
-- Locked screens, background terminals, remote SSH sessions, multiplexers (tmux/screen) and ambiguous multi-tab terminals are not suppressed.
+- Kitty's adapter uses only an existing local socket. Herald never changes Kitty's remote-control permissions or configuration.
+- Locked screens, background terminals, remote SSH sessions, multiplexers (tmux/screen) and ambiguous multi-tab terminals without usable adapters always notify.
 - `herald test` and setup test messages always send. Existing hooks and configuration do not need to be changed.
 
-These checks are best effort; unsupported terminal apps and differences in OS session reporting can still cause a notification while you are looking at the terminal.
+Run `herald doctor` from the terminal where you run your agent to see the screen state, foreground app, active adapter/fallback, focus decision and reason. It does not send a test notification or print credentials. The result describes the current terminal at the time of the check; run it again after switching focus if diagnosing a different situation.
+
+These checks are best effort. Unknown state favors sending an extra notification rather than missing one.
 
 ## Integration details
 
 - Codex: adds a top-level managed `notify` entry to `$CODEX_HOME/config.toml` (defaults to `~/.codex/config.toml`). It refuses to overwrite an existing `notify` setting. The JSON event arrives as a command-line argument.
 - Claude Code: appends a `Stop` command hook to `$CLAUDE_CONFIG_DIR/settings.json` (defaults to `~/.claude/settings.json`). Existing keys and hooks are preserved, but JSON indentation can change. The event arrives through stdin.
 - Both integrations use absolute paths to Node and Herald. If you move or reinstall either at a different path, uninstall before moving or remove the old Herald entry manually and run install again.
-- Uninstall only removes recognized, unmodified entries owned by Herald. If you modify a managed entry, remove it manually; Herald does not overwrite it. Do not edit agent settings concurrently with install/uninstall.
+- Status reports agents as connected or not connected to Herald; third-party Codex notifications are not an error. Uninstall reports which Herald integrations were disconnected and keeps Telegram configuration. It is safe to run again. Uninstall only removes recognized, unmodified entries owned by Herald. If you modify a managed entry, remove it manually; Herald does not overwrite it. Do not edit agent settings concurrently with install/uninstall.
 - Hooks run for a completed response, not proof that all requested work succeeded. Claude Stop can also run if another stop hook subsequently asks Claude to continue.
 - Only the agent name, completion status and project directory basename are sent. No prompts, model responses, code, full paths or transcripts. Hosted mode sends these fields and the signed connection token to the Herald API, which verifies the token and relays the notification to Telegram. Custom mode sends directly to Telegram and never contacts Herald API. Provider credentials are stored locally at `$XDG_CONFIG_HOME/herald/config.json` (default: `~/.config/herald/config.json`), with file mode 0600. Telegram needs network access; notification failures do not block normal agent execution.
 

@@ -26,16 +26,17 @@ export function configureCodex(action: IntegrationAction, command: string[], fil
   const parsed = TOML.parse(text);
   const expected = block(command);
   const isOurs = JSON.stringify(parsed.notify) === JSON.stringify(command) && text.startsWith(expected);
-  const status = isOurs ? "installed" : parsed.notify !== undefined ? "conflict" : "missing";
+  const status: IntegrationStatus = isOurs ? "installed"
+    : text.includes(marker) ? "needs-review"
+    : parsed.notify !== undefined ? (action === "install" ? "conflict" : "external") : "missing";
   if (action === "status") return status;
   if (action === "install" && status === "missing") {
-    if (text.includes(marker)) throw new Error("Stale Herald marker in Codex config; review manually.");
     writeAtomic(file, expected + text);
     return "installed";
   }
   if (action === "uninstall" && isOurs) {
     writeAtomic(file, text.slice(expected.length));
-    return "missing";
+    return "removed";
   }
   return status;
 }

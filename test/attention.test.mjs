@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shouldSuppressCompletion } from "../dist/attention.js";
+import { inspectAttention, shouldSuppressCompletion } from "../dist/attention.js";
 
 const mac = { platform: "darwin", env: {}, pid: 55, uid: 501 };
 const linux = { platform: "linux", env: { DISPLAY: ":0", XDG_SESSION_TYPE: "x11", XDG_SESSION_ID: "2" }, pid: 55, uid: 1000 };
@@ -8,7 +8,7 @@ const processes = (tty, owner, extras = "") => `10 1 ? ${owner}\n20 10 ${tty} sh
 const macState = { available: true, uid: 501, onConsole: true, loginDone: true, locked: false,
   displayAsleep: false, pid: 10, bundle: "com.mitchellh.ghostty" };
 const macRun = (overrides = {}, ps = processes("ttys001", "/Applications/Ghostty.app/Contents/MacOS/ghostty")) =>
-  async (command) => command === "/usr/bin/osascript" ? JSON.stringify({ ...macState, ...overrides }) : command === "/bin/ps" ? ps : undefined;
+  async (command, args) => command === "/usr/bin/osascript" && args[0] === "-l" ? JSON.stringify({ ...macState, ...overrides }) : command === "/bin/ps" ? ps : undefined;
 
 const linuxState = "Active=yes\nRemote=no\nType=x11\nLockedHint=no";
 const linuxRun = ({ session = linuxState, window = "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1200001", owner = "_NET_WM_PID(CARDINAL) = 10", monitor = "Monitor is On", ps = processes("pts/1", "ghostty") } = {}) =>
@@ -64,4 +64,109 @@ test("Wayland, headless Linux, missing commands, errors, unsupported OS and inva
   assert.equal(await shouldSuppressCompletion(linux, async () => { throw Error("command failed"); }), false);
   assert.equal(await shouldSuppressCompletion(mac, async () => "malformed"), false);
   assert.equal(await shouldSuppressCompletion({ ...mac, platform: "win32" }, macRun()), false);
+});
+
+const multiMac = processes("s001", "ghostty", "21 10 s002 shell");
+function appleRun(bundle, tty, ps = multiMac, overrides = {}) {
+  return async (cmd, args) => {
+    if (cmd === "/usr/bin/osascript" && args[0] === "-e") {
+      assert.match(args[1], /get tty of/);
+      if (tty instanceof Error) throw tty;
+      return tty;
+    }
+    return macRun({ bundle, ...overrides }, ps)(cmd, args);
+  };
+}
+test("AppleScript adapters distinguish focused tabs and splits, even with abbreviated ps TTYs", async () => {
+  for (const [bundle, name] of [
+    ["com.mitchellh.ghostty", "Ghostty"], ["com.apple.Terminal", "Terminal.app"], ["com.googlecode.iterm2", "iTerm2"]
+  ]) {
+    const focused = await inspectAttention(mac, appleRun(bundle, "/dev/ttys001"));
+    assert.equal(focused.adapter, name);
+    assert.equal(focused.method, "adapter");
+    assert.equal(focused.suppress, true);
+    const other = await inspectAttention(mac, appleRun(bundle, "/dev/ttys002"));
+    assert.equal(other.session, "not focused");
+    assert.equal(other.suppress, false);
+    // A definite mismatch is never overridden by a successful generic fallback.
+    assert.equal(await shouldSuppressCompletion(mac, appleRun(bundle, "/dev/ttys002", processes("s001", "ghostty"))), false);
+  }
+});
+test("adapter failure, unsupported API or invalid TTY uses fallback; unknown multi-pane state sends", async () => {
+  for (const unavailable of [undefined, "", "error", new Error("automation denied")]) {
+    const one = await inspectAttention(mac, appleRun(macState.bundle, unavailable, processes("s001", "ghostty")));
+    assert.equal(one.method, "fallback");
+    assert.equal(one.suppress, true);
+    const multi = await inspectAttention(mac, appleRun(macState.bundle, unavailable));
+    assert.equal(multi.method, "fallback");
+    assert.equal(multi.suppress, false);
+  }
+  const alacritty = await inspectAttention(mac, macRun({ bundle: "org.alacritty" }));
+  assert.equal(alacritty.method, "fallback");
+  assert.equal(alacritty.suppress, true);
+  const konsole = await inspectAttention(linux, linuxRun({ ps: processes("pts/1", "konsole") }));
+  assert.equal(konsole.method, "fallback");
+  assert.equal(konsole.suppress, true);
+});
+test("screen lock bypasses terminal adapter; changed foreground after query never suppresses", async () => {
+  let queries = 0;
+  const locked = await inspectAttention(mac, async (cmd, args) => {
+    if (args[0] === "-e") queries++;
+    return macRun({ locked: true })(cmd, args);
+  });
+  assert.equal(locked.screen, "locked");
+  assert.equal(locked.suppress, false);
+  assert.equal(queries, 0);
+  let probe = 0;
+  const switched = await inspectAttention(mac, async (cmd, args) => {
+    if (cmd === "/usr/bin/osascript" && args[0] === "-l") {
+      probe++;
+      return JSON.stringify({ ...macState, ...(probe > 1 ? { pid: 99, bundle: "com.apple.Safari" } : {}) });
+    }
+    return appleRun(macState.bundle, "/dev/ttys001")(cmd, args);
+  });
+  assert.equal(switched.suppress, false);
+  assert.match(switched.reason, /changed/);
+});
+
+const multiLinux = owner => processes("pts/1", owner, "21 10 pts/2 shell");
+test("WezTerm identifies origin by local socket, pane ID and TTY; focus mismatch sends", async () => {
+  const ctx = { ...linux, env: { ...linux.env, WEZTERM_PANE: "1", WEZTERM_UNIX_SOCKET: "/tmp/wezterm" } };
+  const run = (focus, clients = 1, tty = "/dev/pts/1") => async (cmd, args) => {
+    if (cmd === "wezterm") {
+      assert.equal(args[0], "cli");
+      if (args[1] === "list-clients") return JSON.stringify(Array.from({ length: clients }, () => ({ focused_pane_id: focus })));
+      return JSON.stringify([{ pane_id: 1, tty_name: tty }, { pane_id: 2, tty_name: "/dev/pts/2" }]);
+    }
+    return linuxRun({ ps: multiLinux("wezterm-gui") })(cmd, args);
+  };
+  const focused = await inspectAttention(ctx, run(1));
+  assert.equal(focused.adapter, "WezTerm");
+  assert.equal(focused.method, "adapter");
+  assert.equal(focused.suppress, true);
+  assert.equal(await shouldSuppressCompletion(ctx, run(2)), false);
+  assert.equal((await inspectAttention(ctx, run(1, 2))).method, "fallback");
+  assert.equal(await shouldSuppressCompletion(ctx, run(1, 1, "/dev/pts/9")), false);
+  assert.equal(await shouldSuppressCompletion({ ...ctx, env: linux.env }, run(1)), false);
+});
+test("Kitty queries only an existing local socket and checks focused window plus origin shell PID", async () => {
+  const ctx = { ...linux, env: { ...linux.env, KITTY_WINDOW_ID: "1", KITTY_LISTEN_ON: "unix:/tmp/kitty" } };
+  const run = (focus, originPid = 20, ps = multiLinux("kitty")) => async (cmd, args) => {
+    if (cmd === "kitty") {
+      assert.deepEqual(args, ["@", "--to", "unix:/tmp/kitty", "ls"]);
+      return JSON.stringify([{ is_focused: true, tabs: [{ is_focused: true, windows: [
+        { id: 1, pid: originPid, is_focused: focus === 1 }, { id: 2, pid: 21, is_focused: focus === 2 }
+      ] }] }]);
+    }
+    return linuxRun({ ps })(cmd, args);
+  };
+  const focused = await inspectAttention(ctx, run(1));
+  assert.equal(focused.adapter, "Kitty");
+  assert.equal(focused.method, "adapter");
+  assert.equal(focused.suppress, true);
+  assert.equal(await shouldSuppressCompletion(ctx, run(2)), false);
+  assert.equal(await shouldSuppressCompletion(ctx, run(1, 99)), false);
+  const noSocket = await inspectAttention({ ...ctx, env: { ...ctx.env, KITTY_LISTEN_ON: "tcp:127.0.0.1:1234" } }, run(1, 20, processes("pts/1", "kitty")));
+  assert.equal(noSocket.method, "fallback");
+  assert.equal(noSocket.suppress, true);
 });
